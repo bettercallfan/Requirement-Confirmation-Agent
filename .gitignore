@@ -6,6 +6,7 @@
 *.key
 
 # Personal address memory and SQLite sidecar files
+gui_runs/
 *.db
 *.db-*
 *.sqlite
@@ -32,6 +33,11 @@ test_*.py
 original_reference/
 examples/
 *.log
+# Local voice recordings
+*.wav
+*.pcm
+*.mp3
+*.flac
 .idea/
 .vscode/
 .DS_Store

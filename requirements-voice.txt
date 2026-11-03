@@ -1,0 +1,5 @@
+# Full voice setup; the server/client minimum installation is documented in README.
+-r requirements.txt
+tencentcloud-sdk-python-asr>=3,<4
+tencentcloud-sdk-python-tts>=3,<4
+sounddevice>=0.4,<1
