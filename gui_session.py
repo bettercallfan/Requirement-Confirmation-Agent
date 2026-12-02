@@ -11,6 +11,7 @@ from pathlib import Path
 from schema import GUIAnswer, GUIQuestion
 from state import StateManager
 from gui_controller import GUICityRequired
+from terminal_input import read_line
 
 
 def _clean(text):
@@ -81,8 +82,11 @@ def interpret_gui_reply(question: GUIQuestion, raw: str, llm=None) -> GUIAnswer:
         exact = [o for o in question.options if _clean(o.name) == name]
         # Short answers such as “南门” must identify a unique option.
         if not exact and name:
-            exact = [o for o in question.options if _clean(o.name).endswith(name)
-                     and re.fullmatch(r"[东西南北正侧中一二三四五六七八九十0-9A-Za-z]+(?:门|入口|上车点)", name)]
+            boundary = r"(?<![东西南北])" if name[0] in "东西南北" else r"(?<![0-9A-Za-z])" if name[0].isascii() else ""
+            exact = [o for o in question.options
+                     if _clean(o.name).endswith("-" + name)
+                     or (re.search(boundary + re.escape(name) + r"$", _clean(o.name))
+                         and re.fullmatch(r"[东西南北正侧中一二三四五六七八九十0-9A-Za-z]+号?(?:门|入口|上车点)", name))]
         if len(exact) == 1:
             return GUIAnswer(action="choose", option_id=exact[0].id, evidence=raw)
         if len(exact) > 1:
@@ -188,10 +192,9 @@ class GUISession:
             raise TimeoutError("等待用户回答超时")
         if self.read_input is not None:
             return self.read_input("\n用户：").strip()
-        self.output("\n用户：", end="", flush=True)
         # select(fd) misses lines already buffered by TextIOWrapper/input().
         # This CLI runs on the Linux main thread; an alarm also interrupts a
-        # genuinely blocked readline without leaving a background reader alive.
+        # blocked input (including GNU readline) without a background reader.
         previous_handler = signal.getsignal(signal.SIGALRM)
         previous_timer = signal.getitimer(signal.ITIMER_REAL)
         started = time.monotonic()
@@ -200,15 +203,13 @@ class GUISession:
         signal.signal(signal.SIGALRM, expired)
         signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline-started))
         try:
-            line = sys.stdin.readline()
+            line = read_line("\n用户：", output=self.output)
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous_handler)
             if previous_timer[0] > 0:
                 signal.setitimer(signal.ITIMER_REAL,
                                 max(0.001, previous_timer[0]-(time.monotonic()-started)), previous_timer[1])
-        if not line:
-            raise EOFError
         return line.strip()
 
     def _ask(self, question, folder):
@@ -360,11 +361,13 @@ class GUISession:
                       or ((last or {}).get("quote_accepted") is None and (last or {}).get("within_budget") is not False)),
                   "quote_verified": all((last or {}).get("checks", {}).get(k) is True for k in
                       ("quote_page", "departure", "destination", "departure_time", "quote")),
+                  "price_verified": all((last or {}).get("checks", {}).get(k) is True for k in ("quote_page", "quote")),
+                  "route_verified": all((last or {}).get("checks", {}).get(k) is True for k in ("departure", "destination", "departure_time")),
                   "last_segment": (last or {}).get("task_id")}
         if last:
             result["quote"] = last.get("quote")
             result["within_budget"] = last.get("within_budget")
-            result["quote_accepted"] = status == "verified" and last.get("quote_accepted") is True
+            result["quote_accepted"] = status in {"verified", "price_confirmed"} and last.get("quote_accepted") is True
             result["quote_acceptance"] = last.get("quote_acceptance") if result["quote_accepted"] else None
             path = Path(last["_result_file"]).parent / "session_outcome.json"
             path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -1,0 +1,20 @@
+Bundled GUI executor
+
+This directory contains runtime source derived from Open-AutoGLM:
+https://github.com/zai-org/Open-AutoGLM
+Upstream revision: 86f5538 (the complete revision is recorded in UPSTREAM.json).
+
+Copyright 2025 Zhipu AI.
+The upstream portions are distributed under the Apache License, Version 2.0;
+a copy is included in LICENSE. This notice does not assign a license to the
+independent requirement-confirmation application in the repository root.
+
+Local changes add ride-quote evidence checks, resumable user clarification,
+ADB/screenshot reliability improvements, response diagnostics, bounded format
+repair and UI-Venus mobile-protocol adaptation. Modified upstream files carry
+a modification notice. Added ride/protocol modules are part of this bundle.
+UPSTREAM.json identifies the source snapshot used for this release.
+
+The UI-Venus adapter references the published UI-Venus-1.5 mobile action protocol:
+https://github.com/inclusionAI/UI-Venus/tree/UI-Venus-1.5
+No UI-Venus, AutoGLM or other model weights are distributed with this repository.

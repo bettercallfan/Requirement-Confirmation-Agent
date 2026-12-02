@@ -1,0 +1,4 @@
+# GUI execution client only; model inference engines run in a separate environment.
+-r requirements.txt
+openai>=2.9,<3
+Pillow>=12,<13

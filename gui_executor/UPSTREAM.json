@@ -1,0 +1,230 @@
+{
+  "upstream": "https://github.com/zai-org/Open-AutoGLM",
+  "upstream_commit": "86f55382982fb054e8fc98ca80609dff8a2cdc3c",
+  "snapshot_date": "2026-12-02",
+  "scope": "Runtime Python source, model launch scripts and runtime documentation only. Tests, screenshots, logs, keys, databases and model weights are excluded.",
+  "source_files": [
+    {
+      "path": "main.py",
+      "source_sha256": "2b5df18262d45ad9b6122272dcb1d02fc464d10b8edec9e85c94543ddaa98d60",
+      "modified_from_upstream": true,
+      "upstream_status": "modified"
+    },
+    {
+      "path": "phone_agent/__init__.py",
+      "source_sha256": "eec0a61a263e78f75be8bd3c3061ba0e43a2bbc828a29eb0abebf64a233adad1",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/actions/__init__.py",
+      "source_sha256": "62200c7813158517e60ce7f4850ff51440525790297271cf434e601e303fc1e4",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/actions/handler.py",
+      "source_sha256": "a3e506be78ad96931027bea17de2efc5e4b92743d695bda87b11c20dccab1814",
+      "modified_from_upstream": true,
+      "upstream_status": "modified"
+    },
+    {
+      "path": "phone_agent/actions/handler_ios.py",
+      "source_sha256": "d2ae3a469450d777ab69288cfa26c8782eac1ee55c5b552dbd74e4dfa107a07a",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/adb/__init__.py",
+      "source_sha256": "c3708148646ff9c40f304f90f81c76b5b2ff5899296fd46a993da894d2bd4d9c",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/adb/connection.py",
+      "source_sha256": "37041776ce5c38393a0662afb0039ddb8458db905adb85fc36bfa6eff3593f87",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/adb/device.py",
+      "source_sha256": "425e6a34f97885c744a45b528f303ba5a2e64df7c3dda9c25ee7ff45c6ef5b34",
+      "modified_from_upstream": true,
+      "upstream_status": "modified"
+    },
+    {
+      "path": "phone_agent/adb/input.py",
+      "source_sha256": "77ffe621265def10c25992c87168df278114ae99d528058d80aa35abb93b9f8f",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/adb/screenshot.py",
+      "source_sha256": "056e9c45ad4a5a62c5d48ba3f910855a48e8d0d55d7f3f1df36f484f31307162",
+      "modified_from_upstream": true,
+      "upstream_status": "modified"
+    },
+    {
+      "path": "phone_agent/agent.py",
+      "source_sha256": "6db350a10bc5f3eb220a41e8f4049c94c625aacdb8b9eab52590f999f84b7f30",
+      "modified_from_upstream": true,
+      "upstream_status": "modified"
+    },
+    {
+      "path": "phone_agent/agent_ios.py",
+      "source_sha256": "bad81979edc38e1abc204f3ca5a4e1a452a567ae8bc18bccf0ad6d9f1b28b336",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/config/__init__.py",
+      "source_sha256": "9ad54bd87616e6be54ac67a30ac4c379f5d39cbbe97f1ac9a2ebdfa9cd89692f",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/config/apps.py",
+      "source_sha256": "44ad1744735398d3cef95f1ed032b94b950879cbe56379191cfd28c910d28cb7",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/config/apps_harmonyos.py",
+      "source_sha256": "5528ba7cb31102f61ec2d8f22bd3f23d0bae22f663a7dea9a8a8c195049ee2e6",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/config/apps_ios.py",
+      "source_sha256": "0ab3840e73f21bb4f6a85fe54b74839578e16c93f00ca23ad7fc8eae081eae77",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/config/i18n.py",
+      "source_sha256": "fb1f320f9cb0c8aef1c23a08fa9398a8f95278877f5bd2a456398a6b2af7ea6d",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/config/prompts.py",
+      "source_sha256": "e78ec332ef38f6729028bfcf3b44d6320bd2696ed0a3ff8357c1ecc767d4590e",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/config/prompts_en.py",
+      "source_sha256": "b7c0bd60b6a296d83c915945b58beadedf4476d30613c1dab2d4df0e1e410143",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/config/prompts_zh.py",
+      "source_sha256": "bd25a8e7faa55b0347558531ade3c188bd85989167406d09a5bd4db15b15268b",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/config/timing.py",
+      "source_sha256": "6d3fb91ca1a8bf363ff79c31446221987cab2083ea8568afb1783ed0b59cda93",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/device_factory.py",
+      "source_sha256": "483cc9ce15ab65f0e46a1da6800792e1c8601e32c72780ce060aff0eeebd2285",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/hdc/__init__.py",
+      "source_sha256": "e8e964eae8d7428bedce644b5e4e4c22a6f07dfc65792427a0762f08ee06d56c",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/hdc/connection.py",
+      "source_sha256": "203f24809754df860bab231e972ebf45e45f2cf8ecbba8d9d8b8f9bc82cf530c",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/hdc/device.py",
+      "source_sha256": "0d22dd55d30155ed8bcab31f3883df0cf66061b95266fab069874e0d47ed870c",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/hdc/input.py",
+      "source_sha256": "bab9f20727a20018e83f62e202a02ae03218febeba8a33701972c5df06244794",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/hdc/screenshot.py",
+      "source_sha256": "56d3740927e6566de513366600b854a2e264a7ce33f2a48c132e294acb78d3eb",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/model/__init__.py",
+      "source_sha256": "c3ac859256bd56852f5f9bd991359aed9e41839fe57c0f406a3acb8d9b1d2f6e",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/model/client.py",
+      "source_sha256": "923cf474ac6e215d8ea641360ef47c130bd8590a6cd0a9cc1d98ea53820da15f",
+      "modified_from_upstream": true,
+      "upstream_status": "modified"
+    },
+    {
+      "path": "phone_agent/model/ui_venus.py",
+      "source_sha256": "09e43d0e91c0d0cce00c39b24fc990ed03b98d0ebb81ec33181930cba8878d03",
+      "modified_from_upstream": false,
+      "upstream_status": "added"
+    },
+    {
+      "path": "phone_agent/place_assessor.py",
+      "source_sha256": "79040003c46a5c2de04a7195bd16b91fab2d92dada52e9a883adbc510ee74008",
+      "modified_from_upstream": false,
+      "upstream_status": "added"
+    },
+    {
+      "path": "phone_agent/ride_guard.py",
+      "source_sha256": "23ecf1d14ee77f3b34c116c1cac74f7105e022dbd922595e86c0b91f6dd3eb04",
+      "modified_from_upstream": false,
+      "upstream_status": "added"
+    },
+    {
+      "path": "phone_agent/xctest/__init__.py",
+      "source_sha256": "00a230a7a51fa1a35d0ef0ef780a7fbf98795103f153e3d04de7cca5f6b2ce3d",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/xctest/connection.py",
+      "source_sha256": "43bf7511393c4cb8b689770b82ffa9b3ebbebb1aaa21814fb597d681f58aeeb0",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/xctest/device.py",
+      "source_sha256": "507d8dbe3611d4ac3a5cff9a440ffc8b9127ddb37add493c90e6bd433277ab69",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/xctest/input.py",
+      "source_sha256": "7640dbe0e0f9ea11a5c5d343881b08342dccae8fb6bbd10645092065adcc2fe8",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    },
+    {
+      "path": "phone_agent/xctest/screenshot.py",
+      "source_sha256": "620be45168a41ca45d359b5aa091e4cf13545c63519fcc63da315a8187318658",
+      "modified_from_upstream": false,
+      "upstream_status": "unchanged"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+# Optional model-server environment, separate from the requirement/voice clients.
+# Tested on Linux with Python 3.10 and V100 GPUs. vLLM pulls its matching PyTorch.
+vllm==0.12.0
+transformers==4.57.1
+huggingface-hub==0.36.2
+compressed-tensors==0.12.2

@@ -32,7 +32,7 @@ class GUIAgentController:
         self.city = city.strip() if city else None
         self.check_city, self.reset_before_run = check_city, reset_before_run
         self.gui_main = os.getenv(
-            "AUTOGLM_MAIN", "/storage/rfchen/android_world/Open-AutoGLM/main.py"
+            "AUTOGLM_MAIN", str(Path(__file__).resolve().parent / "gui_executor" / "main.py")
         )
 
     @staticmethod
@@ -95,9 +95,11 @@ class GUIAgentController:
 {json.dumps(fields, ensure_ascii=False, indent=2)}
 
 执行要求：
-1. 起终点分别包含 name、address、poi_id、location_type。用名称搜索，并核对具体地址、分院、校区或入口，不能只核对同名地点。
+1. 起终点分别包含 name、address、poi_id、location_type。明确命名的地点用名称搜索，并核对具体地址、分院、校区或入口，不能只核对同名地点。
    poi_id 仅供辅助核对，不能假定手机支持按 ID 搜索；无法确定具体地点时停止并说明。
-   起点 location_type=device 或 name=“当前位置”时，必须检查手机定位实际指向的上车点。
+   起点 location_type=device 或 name=“当前位置”且没有用户指定的具体上车要求时，沿用 App 当前上车点，直接填写目的地。
+   不主动搜索、修改或另选起点，也不主动询问上车点；“当前位置”不是地点名称，禁止将这几个字输入地点搜索框。
+   若 App 必须确认上车点才能继续，保留当前选择再确认。用户明确补充了起点或具体门时，才按该要求处理上车点。
 2. 用户预约时间非“现在”时，只有 App 明确支持相关预约流程才能继续；否则说明无法预览并停止。
 3. 以实际可见报价、价格偏好与预算为依据，不默认限定“普通快车”。只有需求 JSON 明确包含 vehicle 时才限制车型；
    多个符合要求的报价同时可见时报告其中较低者，不宣称已找到所有选项中的最低价，不自动勾选拼车或付费增值项。
@@ -108,7 +110,8 @@ class GUIAgentController:
 7. place_details 是用户在本次执行中确认的具体入口或上车点，填写时优先采用对应细节，并核对所属地点。
    raw_text 保留用户原始地点表达；其中已有具体门、楼或地标时必须落实，不能被地图返回的较大范围名称覆盖。
    place_hints 是执行中用户补充的位置要求，不代表手机已经选中。detail 可是门、楼或地标，须在原地点范围内搜索并核实。
-   用“原地点名称 + detail”查找，不能丢掉校区；option 存在时核对其实际名称和地址；use_app_position=true表示用户允许App实际推荐位置。
+   命名地点用“原地点名称 + detail”查找，不能丢掉校区；当前位置默认沿用 App 当前上车点，有用户明确细节时才处理，不能搜索“当前位置 + detail”。
+   option 存在时核对其实际名称和地址；use_app_position=true表示用户允许App实际推荐位置。
    不得仅因大地点名称匹配就忽略用户补充的具体位置；找不到时展开相关地点或重搜，不重复无效输入。
    地点是否需要进一步确认由语义模型结合页面判断，必要时程序暂停询问。实际报价超预算时也会暂停协商。
    恢复后先观察当前页面，保留仍正确的字段；继续查价仅检查实际可用服务，不自动改变拼车或增值服务条件。
@@ -299,6 +302,9 @@ class GUIAgentController:
         return result
 
     def _execute_run(self, requirement, prompt, api_key, run_root, interactive=None):
+        protocol = os.getenv("GUI_MODEL_PROTOCOL")
+        if protocol is not None and protocol not in {"auto", "autoglm", "ui-venus"}:
+            raise ValueError("GUI_MODEL_PROTOCOL 必须是 auto、autoglm 或 ui-venus")
         run_dir = run_root / uuid.uuid4().hex
         run_dir.mkdir(parents=True, mode=0o700)
         task_file, result_file = run_dir / "task.json", run_dir / "result.json"
@@ -342,6 +348,8 @@ class GUIAgentController:
             "--device-type", "adb", "--max-steps", "40",
             "--ride-task-file", str(task_file), "--ride-result-file", str(result_file), prompt,
         ]
+        if protocol is not None:
+            command[-1:-1] = ["--model-protocol", protocol]
         child_env = os.environ.copy()
         child_env["ANDROID_SERIAL"] = self.device_id
         try:
@@ -420,11 +428,11 @@ class GUIAgentController:
                 or result.get("requirement_version") != task["requirement_version"]):
             raise ValueError("GUI 返回了不匹配的会话、执行段或需求版本")
         status = result.get("status")
-        if status not in {"verified", "needs_user_input", "unverified", "unavailable", "error"}:
+        if status not in {"verified", "price_confirmed", "needs_user_input", "unverified", "unavailable", "error"}:
             raise ValueError("GUI 返回了未知状态")
-        if status not in {"verified", "needs_user_input"}:
+        if status not in {"verified", "price_confirmed", "needs_user_input"}:
             return
-        if returncode != (0 if status == "verified" else 3) or result.get("prepared") is not True:
+        if returncode != (3 if status == "needs_user_input" else 0) or result.get("prepared") is not True:
             raise ValueError("GUI 状态、退出码与页面准备记录不一致")
         evidence = result.get("evidence") or {}
         for key in ("screenshot", "ui_xml"):
@@ -447,12 +455,15 @@ class GUIAgentController:
         if question and question.kind == "entrance":
             return
         checks = result.get("checks") or {}
-        if any(checks.get(k) is not True for k in
-               ("quote_page", "departure", "destination", "departure_time", "quote")):
+        price_only = status == "price_confirmed" or (question and question.kind == "quote" and not question.route_verified)
+        if price_only and (task.get("quote_confirmation_required") is not True or result.get("route_verified") is not False):
+            raise ValueError("独立价格确认必须明确标注行程尚未核实")
+        required_checks = ("quote_page", "quote") if price_only else ("quote_page", "departure", "destination", "departure_time", "quote")
+        if any(checks.get(k) is not True for k in required_checks):
             raise ValueError("报价缺少完整行程核验")
-        if task.get("place_assessment") is True and checks.get("place_details") is not True:
+        if not price_only and task.get("place_assessment") is True and checks.get("place_details") is not True:
             raise ValueError("起终点的地点细化判断尚未完成")
-        if task.get("place_assessment") is True:
+        if not price_only and task.get("place_assessment") is True:
             for field in ("departure", "destination"):
                 record = (result.get("place_assessments") or {}).get(field, {})
                 context = record.get("context", {})

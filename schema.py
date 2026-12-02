@@ -140,6 +140,7 @@ class GUIQuestion(BaseModel):
     quote: Optional[GUIQuote] = None
     budget_yuan: Optional[str] = None
     within_budget: Optional[bool] = None
+    route_verified: bool = Field(default=True, strict=True)
 
     @model_validator(mode="after")
     def consistent(self):
@@ -162,6 +163,8 @@ class GUIQuestion(BaseModel):
             return self
         if self.quote is not None or self.budget_yuan is not None or self.within_budget is not None or self.field == "quote":
             raise ValueError("旧问题不能附带报价确认数据")
+        if not self.route_verified:
+            raise ValueError("只有报价问题可以单独说明行程尚未核实")
         if self.kind == "entrance":
             if self.field == "max_price_yuan" or len(self.options) < 2:
                 raise ValueError("入口问题必须包含地点字段和至少两个实际选项")

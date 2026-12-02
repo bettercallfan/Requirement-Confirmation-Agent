@@ -8,6 +8,7 @@ from gui_session import GUISession
 from llm_client import LLMClient
 from memory_service import MemoryService
 from state import StateManager
+from terminal_input import read_line
 
 
 def build_agent(args):
@@ -50,7 +51,7 @@ def main():
     pending_user_text = None
     while True:
         try:
-            text = pending_user_text if pending_user_text is not None else input("\n用户：").strip()
+            text = pending_user_text if pending_user_text is not None else read_line("\n用户：").strip()
             pending_user_text = None
         except (EOFError, KeyboardInterrupt):
             print("\n已退出")
@@ -78,7 +79,7 @@ def main():
                     pending_user_text = outcome.get("pending_user_text")
                     continue
                 print("本次交互结果：", outcome["status"])
-                return 0 if outcome["status"] in {"verified", "cancelled", "budget_unmet", "quote_declined"} else 1
+                return 0 if outcome["status"] in {"verified", "price_confirmed", "cancelled", "budget_unmet", "quote_declined"} else 1
             try:
                 code = controller.execute(state.dump(), dry_run=not args.run_gui)
             except (RuntimeError, ValueError, FileNotFoundError) as exc:

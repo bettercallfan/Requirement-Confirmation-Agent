@@ -33,6 +33,7 @@ test_*.py
 original_reference/
 examples/
 *.log
+*.bak
 # Local voice recordings
 *.wav
 *.pcm

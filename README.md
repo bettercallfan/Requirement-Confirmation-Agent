@@ -1,10 +1,12 @@
 # 打车需求确认 Agent
 
-基于 GLM 的多轮打车需求澄清程序，负责收集、核实并确认出发地、目的地、出发时间和价格要求。确认后生成滴滴报价预览任务，可选调用外部 Open-AutoGLM 执行。
+基于 GLM 的多轮打车需求澄清程序，负责收集、核实并确认出发地、目的地、出发时间和价格要求。确认后生成滴滴报价预览任务，可选调用仓库内的 GUI 执行器执行。
 
 当前为实验版本。本仓库只包含主体运行代码、运行依赖与配置示例，不包含测试代码、历史版本、个人地点数据库或真实密钥。
 
-本版本包含文本需求确认、常用地点记忆、语音入口及 GUI 报价预览接入。外部 Open-AutoGLM 执行端及其修改不在本仓库中；运行文本需求确认或语音预览不需要启动手机。
+本版本包含文本需求确认、常用地点记忆、语音入口及 GUI 报价预览。`gui_executor/` 收录配套修改后的 Open-AutoGLM 主体运行源码，包含 UI-Venus 适配、具体上下车点交互与金额确认。运行文本需求确认或语音预览不需要启动手机。
+
+GUI 执行器的上游来源、修改说明和 Apache-2.0 许可见 `gui_executor/NOTICE`、`gui_executor/UPSTREAM.json` 和 `gui_executor/LICENSE`。仓库不包含模型权重。
 
 ## 功能
 
@@ -31,6 +33,9 @@
 | `memory_cli.py` | 常用地点手动添加、查看与删除 |
 | `gui_controller.py` | 生成报价预览任务或调用外部 GUI Agent |
 | `gui_session.py` | 文本模式的 GUI 暂停、用户回答和同一行程恢复 |
+| `terminal_input.py` | 终端中文输入、删除和光标编辑 |
+| `gui_executor/` | 配套 GUI 执行器，支持 AutoGLM 和 UI-Venus 动作协议 |
+| `requirements-gui.txt` | 可选的 GUI 客户端运行依赖 |
 | `voice_server.py` | 单用户语音服务、腾讯云 ASR/TTS 及现有 Agent 的接入 |
 | `voice_client.py` | 本地录音、文字显示、语音播放与重试 |
 | `requirements-voice.txt` | 可选的完整语音运行依赖 |
@@ -43,7 +48,8 @@
 需要 Python 3.10 或更高版本。
 
 ```bash
-cd ride_clarification_agent_github
+git clone https://github.com/bettercallfan/Requirement-Confirmation-Agent.git
+cd Requirement-Confirmation-Agent
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -144,13 +150,14 @@ python memory_cli.py --db ./saved_places.sqlite3 --user-id local_user delete --a
 设置 `AGENT_DEBUG=1` 可查看原始响应、实际提供的字段、修复原因、提出的修改与实际接受/拒绝结果。
 这些调试信息包含对话和地点内容，默认不输出。正常轮次只调用一次需求模型，契约检查失败最多追加一次修复。
 
-Open-AutoGLM 为外部依赖，本仓库不包含其源码。实际执行需要配套修改版执行器，支持
+GUI 执行器源自 Open-AutoGLM。实际执行需要配套修改版，支持
 `--ride-task-file`、`--ride-result-file` 及暂停恢复协议；仅安装上游原版不能保证兼容。
-另外准备 ADB、已连接的安卓设备和 ADB Keyboard，并设置：
+本版本已将这份配套运行源码收录在 `gui_executor/`，控制器默认调用该目录的 `main.py`。
+准备 ADB、已连接的安卓设备和 ADB Keyboard，安装可选 GUI 依赖并设置接口：
 
 ```bash
+pip install -r requirements-gui.txt
 export GUI_API_KEY="你的 GUI 模型密钥"
-export AUTOGLM_MAIN="/absolute/path/to/Open-AutoGLM/main.py"
 export GUI_BASE_URL="https://open.bigmodel.cn/api/paas/v4"
 export GUI_MODEL="autoglm-phone"
 python main.py --device-id emulator-5560 --run-gui
@@ -163,6 +170,47 @@ export GUI_API_KEY="EMPTY"
 export GUI_BASE_URL="http://127.0.0.1:8000/v1"  # 改成实际可访问的服务地址
 export GUI_MODEL="autoglm-phone-9b"
 ```
+
+只有在继续使用仓库外的兼容修改版时，才设置 `AUTOGLM_MAIN=/absolute/path/to/Open-AutoGLM/main.py`。
+该环境变量优先于内置执行器；旧终端若设置过它，新仓库仍会沿用该路径。要改用内置源码可执行 `unset AUTOGLM_MAIN`。
+
+### 使用 UI-Venus GUI 模型
+
+GUI 执行仍在连接手机的机器上运行；GPU 服务器只负责模型推理。
+模型服务启动后，用本次实际可达的节点 IP 设置：
+
+```bash
+export GUI_API_KEY="EMPTY"
+export GUI_BASE_URL="http://YOUR_GPU_NODE_IP:18075/v1"
+export GUI_MODEL="UI-Venus-1.5-30B-A3B"
+export GUI_MODEL_PROTOCOL="ui-venus"
+export NO_PROXY="${NO_PROXY:+${NO_PROXY},}YOUR_GPU_NODE_IP"
+export no_proxy="$NO_PROXY"
+python main.py --device-id YOUR_DEVICE_ID --run-gui
+```
+
+替换 `YOUR_GPU_NODE_IP` 和 `YOUR_DEVICE_ID`，不要使用历史运行记录中的节点或无线 ADB 端口。
+需求模型、地图和语音凭证独立保留，不要把需求模型的真实密钥改成 `EMPTY`。
+标准 UI-Venus 名称可自动识别协议；自定义服务别名需显式设置 `GUI_MODEL_PROTOCOL`。
+切回 AutoGLM 时同时恢复对应接口、模型和密钥，取消或调整协议覆盖。
+
+UI-Venus 的 `Click`、`Scroll`、`Type` 等动作会转换为原执行器动作，仍受页面核验及下单拦截。
+`CallUser` 请求交给已有地点或报价问题处理，不能自行生成选项、金额或用户同意记录。
+目前支持有等价执行语义的十种原生函数，暂不执行 `Drag`、`PressEnter`、`PressRecent`。
+多轮历史和格式纠正使用模型对应的协议；原 AutoGLM 解析规则保持不变。
+详细映射见 `gui_executor/docs/model_response_protocol.md`。
+
+如需自行部署模型，另建模型服务环境并安装 `gui_executor/requirements-model.txt`；
+该环境与文本/语音/GUI 客户端分开。V100 的示例启动方式为：
+
+```bash
+# 在已分配 GPU 的节点上执行；这版 30B 模型曾用 4 张 V100 32GB 验证。
+export UI_VENUS_MODEL_PATH="/absolute/path/to/UI-Venus-1.5-30B-A3B"
+export UI_VENUS_PYTHON="/absolute/path/to/model-env/bin/python"
+bash gui_executor/scripts/start_ui_venus_v100.sh 18075
+```
+
+启动脚本不会下载权重，也不会申请 GPU。集群资源应在实际测试前申请，用完关闭服务并释放本次作业。
 
 交互入口兼容 `ZHIPU_API_KEY`。直接调用旧的 `GUIAgentController.execute()` 时仍须设置该变量；
 无需鉴权的本地模型可使用 `EMPTY`。GUI 实际执行使用 Linux 的设备锁机制；语音客户端可以在本地电脑运行。
@@ -210,7 +258,7 @@ export PLACE_ASSESSOR_API_KEY="你的密钥"
 
 - 复杂混合需求、地址问句、候选选择期间插话等表达仍可能触发模型理解或结构化输出失败，应核对最终行程摘要。
 - 地图查询名称与滴滴 App 的实际可选地点可能不同；服务覆盖、定位、入口及报价需在执行页面核实。
-- GUI 执行依赖另外部署的配套修改版 Open-AutoGLM；本仓库不是包含执行端和模型的完整部署包。
+- GUI 执行器源码已收录，但模型服务、ADB、设备及输入法仍需自行准备；仓库不含模型权重或安卓镜像。
 - 最终摘要未附带上车地点的具体地址；该地址仍保存在状态及 GUI 参数中。
 
 真实模型、地图服务、语音接口和安卓设备的端到端流程仍需联调。本版本适合开发验证，不能据此视为已完成真实叫车流程。
@@ -306,17 +354,17 @@ python voice_client.py --wav ./utterance.wav --no-play
 用户确认需求后，控制器只重启指定手机上的滴滴，不清除应用数据，也不重启模型服务。
 未加 `--run-gui` 时仍只预览指令，不重置手机、不创建行程执行目录。
 
-实际执行需要配套使用本次更新后的 Open-AutoGLM，默认入口为
-`/storage/rfchen/android_world/Open-AutoGLM/main.py`。新增参数
+实际执行默认使用仓库内的 `gui_executor/main.py`；也可通过 `AUTOGLM_MAIN` 指定其他兼容副本。参数
 `--ride-task-file` 和 `--ride-result-file` 由控制器自动传递，无需手工填写。
 
-- 开始前读取页面，确认目的地仍为输入提示、已经进入新行程入口；恢复到旧报价页时先退出旧预览。未完成页面准备时，不允许填写或直接结束。
+- 开始前读取当前滴滴页面。页面可读后允许按本次行程操作，不再强制要求先返回固定的“新行程入口”；本次起终点与报价仍需分别核对。
 - 模型返回 `finish` 后，重新采集截图和 Android 页面文字，核对本次起终点（包含需求中的具体地址）、出发时间和可读报价。截图前后的行程、报价必须一致。
 - 历史记录、推荐项及搜索结果只作为候选。点击前按当前编辑字段核对该条目的名称和地址，点击后重新检查实际已选地点。搜索框文字及历史卡片中的路线、定位、旧价格不作为完成证据。
 - 搜索或历史弹窗未退出时不能报告成功。结束结果还必须包含 `checks.quote_page=true`，证明本次已选路线和当前报价来自实际报价页面；旧格式结果会被拒绝。
 - 页面字段缺失、截断、地址或日期不匹配时，不用用户需求补全页面证据；允许模型修正，连续三次结束核验未通过后返回“未核实”。
-- 起点是“当前位置”时，只有该占位文字不算通过，需要页面显示具体定位上车点并与最终上车点对应。
+- 起点是“当前位置”且没有用户明确补充具体要求时，沿用 App 当前上车点，直接填写目的地，不搜索“当前位置”，不主动修改或追问起点。App 必须确认上车点时保留当前选择；这不表示已独立核实真实 GPS。
 - 文本交互默认有限比较实际报价；无预算、预算内或超预算，均暂停确认实际金额。底层旧调用方式保留兼容行为。报价核实、是否符合原预算及用户是否接受分别记录，不因此叫车。
+- 报价可读但完整路线字段尚不可读时，可单独确认金额。用户接受后若路线证据仍不完整，结果为 `price_confirmed`，不宣称完整行程已核实；只有证据齐全时才为 `verified`。
 - 点击前检查当前页面上可识别的下单、支付按钮；仅有模型提示词仍不能替代页面检查。此检查依赖 Android 可见文本，无法对所有自绘控件或未知按钮文案作保证。
 
 每次实际执行创建独立的 `gui_runs/<任务编号>/`，其中保存 `task.json`、
@@ -353,7 +401,7 @@ python voice_client.py --wav ./utterance.wav --no-play
 ### 默认低价比较与统一金额确认
 
 文本执行默认启用 `quote_confirmation_required=true`，不需要用户先说“最便宜”或先提供预算。
-先核实路线、具体上下车位置和时间，再读取实际可选服务及金额。识别到更多车型入口或可滚动的服务列表时，
+分别核对路线、具体上下车位置、时间及页面实际可选服务和金额。路线字段暂时不可读、但报价页及金额可核实时，允许先询问实际金额，并明确保留路线尚未核实的状态。识别到更多车型入口或可滚动的服务列表时，
 有限展开检查，默认最多三次比较操作；无关点击不算比较。没有新报价或达到上限时结束检查，
 只承诺当前实际读到的范围，不承诺整个平台最低价。先前较低报价离开页面后，必须返回并重新读取才能推荐。
 
@@ -398,4 +446,4 @@ Agent：本次预估方案已核实，报价预览完成，尚未叫车。
 `GUI_API_KEY`（本地无鉴权服务可设为 `EMPTY`）。模型节点和端口必须使用当前实际分配值。
 
 本功能先接通文本入口。语音服务仍只生成预览任务，不会自动启动本次交互执行。
-需要同时使用更新后的需求项目及 Open-AutoGLM；只复制一个项目不能复现完整功能。
+需要同时更新需求代码和配套执行器。本仓库已经一并收录；使用外部 `AUTOGLM_MAIN` 路径时仍需自行同步那个副本。
