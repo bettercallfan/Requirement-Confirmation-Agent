@@ -47,6 +47,10 @@ CANDIDATE_HEADINGS = {"历史记录", "历史地点", "历史目的地", "历史
 SEARCH_HEADINGS = {"选择目的地": "destination", "搜索目的地": "destination", "输入目的地": "destination",
                    "选择终点": "destination", "选择上车点": "departure", "搜索上车点": "departure",
                    "选择起点": "departure", "您在哪上车": "departure"}
+NATIVE_SEARCH_FIELDS = {
+    "poi_select_edit_search_address": "departure",
+    "way_point_edit_search_address": "destination",
+}
 QUOTE_ROOT_ID = re.compile(r"(?:\w+_)?(?:quote_preview|quote_page|ride_quote)(?:_container|_panel|_root)?")
 NAVIGATION_LABELS = {"返回", "关闭", "取消", "首页", "关闭弹窗", "返回首页"}
 
@@ -190,6 +194,25 @@ def descendants(nodes, parent):
     return [n for n in result if visible(n) and n["value"]]
 
 
+def inside_order_card(nodes, x, y, width, height):
+    """Protect the compact clickable container, never an entire page ancestor."""
+    for button in nodes:
+        if not visible(button) or not any(word in button["value"] for word in BLOCKED_BUTTONS):
+            continue
+        parent = button["parent"]
+        while parent is not None:
+            card = nodes[parent]
+            if visible(card) and card.get("clickable") == "true":
+                bounds = bounds_of(card)
+                if bounds and contains(card, x, y):
+                    l, t, r, b = bounds
+                    if (r - l) * (b - t) <= width * height / 4:
+                        return True
+                break
+            parent = card["parent"]
+    return False
+
+
 def candidate_nodes(nodes):
     """Mark candidate subtrees without removing indexes used by parent links.
 
@@ -315,6 +338,116 @@ def bounds_of(node):
     return tuple(map(int, match.groups())) if match else None
 
 
+def _ime_bounds(dump, width, height):
+    """None = unknown, () = hidden, otherwise the IME rectangle on the app display."""
+    displays = re.split(r"(?m)^\s*Display: mDisplayId=", dump)
+    matches = []
+    for display in displays:
+        if not any("mCurrentFocus=" in line and PACKAGE + "/" in line
+                   for line in display.splitlines()):
+            continue
+        size = re.search(r"mDisplayFrame=Rect\(0, 0 - (\d+), (\d+)\)", display)
+        if size and tuple(map(int, size.groups())) == (width, height):
+            matches.append(display)
+    if len(matches) != 1:
+        return None
+    states = set()
+    for line in matches[0].splitlines():
+        if not re.search(r"\b(?:type=ime|mType=ITYPE_IME)\b", line):
+            continue
+        if re.search(r"\b(?:visible|mVisible)=false\b", line):
+            states.add(())  # A hidden input method may still report its old visibleFrame.
+            continue
+        if not re.search(r"\b(?:visible|mVisible)=true\b", line):
+            continue
+        rect = re.search(r"\b(?:visibleFrame|mVisibleFrame)=(\[\d+,\d+\]\[\d+,\d+\])", line)
+        rect = rect or re.search(r"\b(?:frame|mFrame)=(\[\d+,\d+\]\[\d+,\d+\])", line)
+        if not rect:
+            return None
+        left, top, right, bottom = bounds_of({"bounds": rect[1]})
+        if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+            return None
+        states.add((left, top, right, bottom))
+    return next(iter(states)) if len(states) == 1 else None
+
+
+def _read_keyboard(device, width, height):
+    try:
+        output = subprocess.run(
+            ["adb", "-s", device, "shell", "dumpsys", "window", "displays"],
+            capture_output=True, timeout=1.5, check=True,
+        )
+        return _ime_bounds(output.stdout.decode(errors="replace"), width, height)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _advice_visibility(node, width, height, keyboard):
+    """Conservative advisory metadata only. Never alter the click guard's nodes."""
+    bounds = bounds_of(node)
+    if not bounds or not width or not height:
+        return "unknown"
+    l, t, r, b = bounds
+    if r <= l or b <= t:
+        return "unknown"
+    x1, y1, x2, y2 = max(0, l), max(0, t), min(width, r), min(height, b)
+    if x2 <= x1 or y2 <= y1:
+        return "occluded"
+    if keyboard:
+        a, c, d, e = keyboard
+        if a <= x1 and c <= y1 and d >= x2 and e >= y2:
+            return "occluded"
+        if a < x2 and c < y2 and d > x1 and e > y1:
+            return "partial"
+    if (x1, y1, x2, y2) != bounds:
+        return "partial"
+    return "unknown" if keyboard is None else "visible"
+
+
+def _advice_source(nodes, index):
+    """Use local group evidence. Different lists can coexist in one editor."""
+    while index is not None:
+        node = nodes[index]
+        rid = resource_id(node)
+        if "oneclick" in rid or "shortcut" in rid:
+            return "shortcut"
+        if re.search(r"(?:^|_)(?:history|recent)(?:_|$)", rid):
+            return "history"
+        if "recommend" in rid or node["value"].endswith("猜你想去"):
+            return "recommendation"
+        if re.search(r"(?:search|poi)_results?|^result_list$", rid):
+            return "search_result"
+        parent = node["parent"]
+        if parent is not None:
+            if rid == "layout_item":
+                # A swipe-to-delete sibling belongs to the history row at this height.
+                for item in nodes[index + 1:]:
+                    if item["parent"] != parent:
+                        continue
+                    if resource_id(item) == "layout_item":
+                        break
+                    if resource_id(item) == "button_delete" and visible(item):
+                        return "history"
+                if resource_id(nodes[parent]) == "sweep_view" and any(
+                        resource_id(n) == "sug_addr" and n["parent"] == index for n in nodes):
+                    return "search_result"
+            for j in range(index - 1, parent, -1):
+                previous = nodes[j]
+                if previous["parent"] != parent or not visible(previous):
+                    continue
+                label = previous["value"]
+                if label in {"为你推荐", "推荐地点", "猜你想去"}:
+                    return "recommendation"
+                if label in {"历史记录", "最近搜索", "历史地点", "最近使用", "历史目的地"}:
+                    return "history"
+                if label == "搜索结果":
+                    return "search_result"
+                if resource_id(previous) != rid or not rid:
+                    break
+        index = parent
+    return "unknown"
+
+
 def contains(node, x, y):
     bounds = bounds_of(node)
     return bool(bounds and bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3])
@@ -368,6 +501,22 @@ def selected_pickup(nodes):
              and resource_id(n) == "from_poi_text_view" and n["value"]}
     names -= {"", "当前位置", "定位中", "请输入起点"}
     return next(iter(names)) if len(names) == 1 else None
+
+
+def suggested_stop(nodes):
+    """Read the selected replacement marker, never the first suggestion in a list."""
+    controls = {resource_id(n): n["value"] for n in nodes if visible(n) and n["value"]}
+    button = controls.get("confirm_guide_destination", "")
+    notice = controls.get("iv_station_confirm_content_text", "")
+    if not notice or not re.search(r"管制|固定点位|禁止停车|更换|调整至", notice):
+        return None
+    field = "destination" if "下车" in button else "departure" if "上车" in button else None
+    if not field:
+        return None
+    names = {child["value"] for i, node in enumerate(nodes)
+             if visible(node) and resource_id(node) == "search_confirm_map_view"
+             for child in descendants(nodes, i) if resource_id(child) == "tv_text"}
+    return field, next(iter(names)) if len(names) == 1 else None
 
 
 def native_poi_cards(nodes):
@@ -561,7 +710,7 @@ def entrance_options(nodes, field, expected):
     return [{"id": str(i), **value} for i, value in enumerate(options, 1)]
 
 
-def fields_from_nodes(nodes):
+def fields_from_nodes(nodes, *, ambiguous=None):
     """Require an explicit field label or field resource ID, preserving direction."""
     nodes = selected_nodes(nodes)
     result = {}
@@ -601,6 +750,8 @@ def fields_from_nodes(nodes):
                         candidates.append(" ".join(values))
         address_values = {normalized(v): v for v in addresses}
         if len(address_values) > 1:
+            if ambiguous is not None:
+                ambiguous.add(field)
             result[field] = None
             continue
         if address_values:
@@ -615,6 +766,8 @@ def fields_from_nodes(nodes):
             else:
                 candidates = [address]
         unique = {normalized(v): v for v in candidates}
+        if len(unique) > 1 and ambiguous is not None:
+            ambiguous.add(field)
         result[field] = next(iter(unique.values())) if len(unique) == 1 else None
     return result
 
@@ -667,6 +820,34 @@ def visible_place_options(nodes, expected=None):
         ident = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]
         found[key] = {"id": ident, "name": name, "address": address}
     return list(found.values())[:12]
+
+
+def verified_child_ids(nodes, expected, options):
+    """Limit the free-text fallback to distinct controls on one verified POI card."""
+    if not expected.get("address"):
+        return []
+    cards = [c for c in native_poi_cards(nodes)
+             if normalized(c["name"]) == normalized(expected["name"])
+             and c["address"] and candidate_matches(expected, native_poi_row(c))
+             and c["node"].get("enabled") != "false"]
+    if len(cards) != 1:
+        return []
+    card = cards[0]
+    by_name = {(normalized(o["name"]), normalized(o["address"])): o["id"] for o in options}
+    ids = []
+    labels = [normalized(g["label"]) for g in card["gates"]]
+    for gate, label in zip(card["gates"], labels):
+        bounds = bounds_of(gate["node"])
+        if (not label or labels.count(label) != 1 or not bounds
+                or gate["node"].get("enabled") == "false"):
+            continue
+        x, y = (bounds[0]+bounds[2])//2, (bounds[1]+bounds[3])//2
+        name = native_poi_row(card, gate)[0]["value"]
+        key = normalized(name), normalized(card["address"]["value"])
+        if (key in by_name and contains(gate["node"], x, y) and contains(card["node"], x, y)
+                and candidate_at(nodes, x, y, "selection") == native_poi_row(card, gate)):
+            ids.append(by_name[key])
+    return ids[:6]
 
 
 def detail_in_text(detail, observed):
@@ -843,6 +1024,7 @@ def quotes_from_nodes(nodes, vehicle=None, details=False):
 class GuardDecision:
     status: str
     message: str
+    feedback: dict | None = None
 
 
 class RidePreviewGuard:
@@ -874,13 +1056,23 @@ class RidePreviewGuard:
             number(self.requirement["max_price_yuan"])
         self.request_hash = hashlib.sha256(raw).hexdigest()
         self.device_id = device_id
+        # Replays must never query a connected phone for window state.
+        self._keyboard_reader = _read_keyboard if ui_reader is None else None
         self.ui_reader = ui_reader or (
             lambda device: read_ui(device, diagnostic_dir=self.result_file.parent / "ui_read_errors"))
         self.prepared = False
         self.finish_attempts = self.sequence = 0
         self.page_type, self.active_field = "unknown", None
         self.pending_selection, self.selection_feedback = None, ""
+        # Only a checked Tap followed by a successful dispatch and a page
+        # transition can support a shortened label. Never use it as a full match.
+        self.selection_progress = {}
+        self._candidate_tap = None
+        self._declined_stop = None
+        self._resumed_entrance_field = None
+        self._confirmed_entrance_fields = set()
         self.rejections = 0
+        self._action_id = self._awaiting_page = None
         self.nodes, self.last_evidence, self.report = [], None, None
         self.device_pickup = None
         self.interactive = self.task.get("interactive") is True
@@ -972,6 +1164,9 @@ class RidePreviewGuard:
                 if not isinstance(detail, str) or not 2 <= len(detail.strip()) <= 300 or detail not in evidence:
                     raise ValueError("地点线索缺少用户原话")
                 hint["detail"] = detail
+                current = question.get("current_place") or {}
+                if current.get("id") == "suggested_stop":
+                    self._declined_stop = (field, current["name"])
             elif action == "confirm_place":
                 option = question.get("current_place")
                 if question.get("mode") != "confirm" or not option:
@@ -988,7 +1183,7 @@ class RidePreviewGuard:
                     expected.pop("place_details")
             self.resume_notice = (f"用户已补充本次{field}位置要求：{json.dumps(hint, ensure_ascii=False)}。"
                                   "原地点保持不变。先重新读取页面，匹配选项仍在时重新定位，"
-                                  "否则再搜索；禁止使用旧坐标，点击后核对实际已选位置。")
+                                  "否则再搜索；禁止使用旧坐标。页面已推进后不因地点显示不全重选。")
         elif question["kind"] == "entrance" and action == "choose":
             option = next((o for o in question["options"] if o["id"] == answer.get("option_id")), None)
             if not option:
@@ -1021,6 +1216,16 @@ class RidePreviewGuard:
         self.place_assessments = copy.deepcopy(previous.get("place_assessments", {}))
         self.place_rounds = copy.deepcopy(previous.get("place_rounds", {}))
         self.place_searches = copy.deepcopy(previous.get("place_searches", {}))
+        self._confirmed_entrance_fields = {
+            field for field in previous.get("confirmed_entrance_fields", [])
+            if field in {"departure", "destination"}
+        }
+        for field, record in previous.get("selection_progress", {}).items():
+            if field in {"departure", "destination"} and record.get("target") == self._selection_target(field):
+                self.selection_progress[field] = record
+        if question["kind"] in {"place_detail", "entrance"}:
+            self.selection_progress.pop(question["field"], None)
+            self._confirmed_entrance_fields.discard(question["field"])
         if question["kind"] == "place_detail" and question["field"] == "departure":
             context = self.place_assessments.get("departure", {}).get("context", {})
             selection = previous.get("pending_selection") or {}
@@ -1047,6 +1252,8 @@ class RidePreviewGuard:
             # The native search box has no origin/destination label. Preserve
             # the checkpoint's field, but always read the new page/coordinates.
             self.active_field = question["field"]
+            if question["kind"] == "place_detail" and action == "choose":
+                self._resumed_entrance_field = question["field"]
 
     def write_result(self, status, message, **details):
         self.report = {
@@ -1055,6 +1262,7 @@ class RidePreviewGuard:
             "message": message, "prepared": self.prepared,
             "page_type": self.page_type, "editing_field": self.active_field,
             "pending_selection": self.pending_selection,
+            "selection_progress": copy.deepcopy(self.selection_progress),
             "updated_at": datetime.now(CN_TZ).isoformat(),
             "evidence": self.last_evidence, "device_pickup": self.device_pickup, **details,
         }
@@ -1068,6 +1276,8 @@ class RidePreviewGuard:
             self.report.update(quote_confirmation_required=True, quote_comparison=self.quote_scan,
                                quote_acceptance=self.quote_acceptance)
             self.report.setdefault("quote_accepted", False)
+        if self._confirmed_entrance_fields:
+            self.report["confirmed_entrance_fields"] = sorted(self._confirmed_entrance_fields)
         temporary = self.result_file.with_name(self.result_file.name + ".tmp")
         temporary.write_text(json.dumps(self.report, ensure_ascii=False, indent=2), encoding="utf-8")
         temporary.replace(self.result_file)
@@ -1151,27 +1361,152 @@ class RidePreviewGuard:
         focus = editing_field(self.nodes)
         if focus:
             self.active_field = focus
-        if self.pending_selection and self.page_type != "selection":
-            field = self.pending_selection["field"]
-            value = fields_from_nodes(self.nodes)[field]
-            if self.place_matches(field, value):
-                self.pending_selection, self.selection_feedback = None, ""
-            else:
-                label = "起点" if field == "departure" else "终点"
-                self.selection_feedback = (
-                    f"点击后的实际{label}尚未核实，页面显示：{value or '未读取到已选地点'}。"
-                    f"请重新编辑{label}，核对本次名称与地址；候选点击不代表填写成功。"
-                )
+        if current_app == "滴滴出行":
+            self._observe_selection()
+            if self._awaiting_page:
+                self._outcome(self._awaiting_page, "observed", evidence=self.last_evidence)
+                self._awaiting_page = None
         return [n["value"] for n in self.nodes if visible(n) and n["value"]]
+
+    def _selection_target(self, field):
+        return [self.requirement[field], self.requirement.get("place_details", {}).get(field),
+                self.requirement.get("place_hints", {}).get(field)]
+
+    def _outcome(self, action_id, stage, **details):
+        # Keep dispatch and observation receipts separate from the original decision.
+        try:
+            with (self.result_file.parent / "action_results.jsonl").open("a", encoding="utf-8") as log:
+                log.write(json.dumps(dict(action_id=action_id, stage=stage, **details),
+                                     ensure_ascii=False) + "\n")
+        except OSError as exc:
+            print(f"[GUI] 动作结果未记录（{type(exc).__name__}）")
+
+    def after_action(self, action, result):
+        """Bind only this dispatch to the candidate validated immediately before it."""
+        if self._action_id and action.get("action") == "Tap":
+            self._outcome(self._action_id, "dispatch", success=bool(result.success))
+            self._awaiting_page = self._action_id if result.success else None
+            self._action_id = None
+        candidate, self._candidate_tap = self._candidate_tap, None
+        if candidate is None:
+            return
+        field = candidate["field"]
+        self.selection_progress.pop(field, None)
+        self.quote_acceptance = None
+        if not result.success or action.get("action") != "Tap" or action.get("element") != candidate["element"]:
+            self.pending_selection, self.selection_feedback = None, ""
+            return
+        if candidate.get("confirmed_entrance"):
+            self._confirmed_entrance_fields.add(field)
+        candidate.update(target=copy.deepcopy(self._selection_target(field)),
+                         task_id=self.task["task_id"], tap_xml=self.last_evidence["ui_xml"],
+                         from_page=self.page_type)
+
+    def _compatible_label(self, field, value):
+        """Accept omitted detail, never extra text such as a different gate or address."""
+        if not value:
+            return True
+        if field == "departure":
+            value = pickup_name(re.sub(r"^滴滴出行\s+(?=从)", "", value))
+        seen = normalized(value)
+        parent, detail, hint = self._selection_target(field)
+        option = (hint or {}).get("option") or detail or {}
+        name = normalized(parent["name"])
+        specific = normalized(option.get("name") or (hint or {}).get("detail"))
+        address = normalized(option.get("address") or parent.get("address"))
+        names = {name}
+        if option.get("id") == "suggested_stop":
+            names = {specific}
+            address = ""
+        elif specific:
+            if specific.startswith(name):
+                names.add(specific)
+                specific = specific[len(name):].lstrip("-")
+            if specific:
+                names.update({name + specific, name + "-" + specific})
+        if address:
+            names.update({n + address for n in names})
+        if "..." in seen:
+            # NFKC normalises both “…” and “...” to three dots. Check any
+            # visible suffix too, so “园区…南门” cannot hide a changed gate.
+            prefix, suffix = re.split(r"\.{3,}", seen, maxsplit=1)
+            gate = suffix.lstrip("-—")
+            if gate and ENTRANCE_SUFFIX.fullmatch(gate) and specific and not detail_in_text(gate, specific):
+                return False
+            return bool(prefix or suffix) and any(
+                n.startswith(prefix) and n.endswith(suffix) and len(n) >= len(prefix) + len(suffix)
+                for n in names)
+        return seen in names
+
+    def _has_progress(self, field, value):
+        record = self.selection_progress.get(field)
+        return bool(record and record["target"] == self._selection_target(field)
+                    and self._compatible_label(field, value))
+
+    def _observe_selection(self):
+        selection = self.pending_selection
+        ambiguous = set()
+        if self.page_type == "selection":
+            if selection and selection.get("target"):
+                self.selection_feedback = "当前仍在选择页，请观察是否需要确认位置，不要重复点击同一候选。"
+            # Some native layouts switch directly to destination search. Only
+            # the selected pickup label is evidence, never the search results.
+            pickup = selected_pickup(self.nodes) if self.active_field == "destination" else None
+            if not pickup:
+                return
+            fields = {"departure": pickup}
+        elif self.page_type in {"home", "form", "quote"}:
+            fields = fields_from_nodes(self.nodes, ambiguous=ambiguous)
+        else:
+            return
+        for field, record in list(self.selection_progress.items()):
+            if field not in fields:
+                continue
+            value = fields[field]
+            reset = self.page_type == "home" and field == "destination" and not value
+            if (reset or field in ambiguous or record["target"] != self._selection_target(field)
+                    or not (self._compatible_label(field, value) or self.place_matches(field, value))):
+                del self.selection_progress[field]
+                self._confirmed_entrance_fields.discard(field)
+                self.quote_acceptance = None
+        if not selection or selection["field"] not in fields:
+            return
+        field = selection["field"]
+        value = fields[field]
+        if self.page_type == "selection" and not (self.requirement.get("place_hints", {}).get(field)
+                                                  or self.requirement.get("place_details", {}).get(field)):
+            return  # Let the existing pickup interaction assess an App suggestion.
+        matches = self.place_matches(field, value)
+        # A destination tap returning to an empty home search is not progress.
+        advanced = (self.page_type in {"form", "quote"} or bool(value)) and (
+            selection.get("from_page") == "selection" or self.page_type != selection.get("from_page"))
+        if field in ambiguous or (self.page_type == "home" and not value):
+            selection.pop("target", None)
+        if (selection.get("target") == self._selection_target(field) and advanced
+                and (matches or self._compatible_label(field, value))):
+            self.selection_progress[field] = {**selection, "next_xml": self.last_evidence["ui_xml"]}
+            self.resume_notice = ""
+        if matches or self._has_progress(field, value):
+            self.pending_selection, self.selection_feedback = None, ""
+        else:
+            label = "起点" if field == "departure" else "终点"
+            self.selection_feedback = f"点击后的实际{label}尚未核实。"
+            if self._compatible_label(field, value):
+                self.selection_feedback += "请先查看当前页面或行程详情，不要重复点击。"
+            else:
+                selection.pop("target", None)
+                self.selection_feedback += f"页面显示“{value}”，请只修正{label}，保留其他正确内容。"
 
     def place_matches(self, field, value):
         if field == "departure" and self._confirmed_app_pickup_matches(value):
             return True
         hint = self.requirement.get("place_hints", {}).get(field)
         if hint and not hint.get("use_app_position"):
+            option = hint.get("option")
+            if option and option.get("id") == "suggested_stop":
+                return bool(value and normalized(value) == normalized(option["name"]))
             if not self._parent_anchor(field, value):
                 return False
-            option = hint.get("option")
             if option:
                 if not option.get("address"):
                     return detail_in_text(option["name"], value)
@@ -1227,7 +1562,35 @@ class RidePreviewGuard:
         return bool(name and value and "…" not in value and "..." not in value
                     and normalized(name) in normalized(value))
 
+    def _stop_change_pause(self, field, name):
+        if not name or not self.assess_places:
+            raise ValueError("滴滴提示更换接送点，无法核实替代位置，未确认更换")
+        option = {"id": "suggested_stop", "name": name, "address": ""}
+        hint = self.requirement.get("place_hints", {}).get(field, {})
+        if hint.get("option") == option:
+            self.selection_feedback = f"用户已接受替代点“{name}”，请确认当前地图位置。"
+            return None
+        self.selection_progress.pop(field, None)
+        self._confirmed_entrance_fields.discard(field)
+        self.pending_selection, self.selection_feedback = None, ""
+        self.quote_acceptance = None
+        role = "上车" if field == "departure" else "下车"
+        text = f"滴滴提示需要调整{role}点，是否接受在“{name}”{role}？"
+        self.place_assessments[field] = {
+            "source": "suggested_stop", "evidence": dict(self.last_evidence),
+            "context": {"field": field, "current_place": option, "candidates": []},
+            "decision": {"need_clarification": True, "mode": "confirm", "option_ids": []},
+        }
+        return self.pause_question("place_detail", field, text, mode="confirm", current_place=option)
+
     def _place_pause(self):
+        change = suggested_stop(self.nodes)
+        if change:
+            if change == self._declined_stop:
+                self.selection_feedback = "用户已另选位置，请返回修改对应地点，不要确认当前替代点。"
+                return None
+            return self._stop_change_pause(*change)
+        self._declined_stop = None
         if not self.assess_places:
             return None
         from phone_agent.place_assessor import PlaceAssessor, validate_decision
@@ -1245,6 +1608,13 @@ class RidePreviewGuard:
                     "evidence": dict(self.last_evidence)}
                 continue
             current = selected[field] if self.page_type != "selection" else None
+            if (self.page_type in {"home", "form", "quote"} and self._has_progress(field, current)
+                    and not self.place_matches(field, current)
+                    and (self.requirement.get("place_hints", {}).get(field)
+                         or self.requirement.get("place_details", {}).get(field)
+                         or self.place_assessments.get(field, {}).get("decision", {}).get("need_clarification") is False)):
+                # A shorter label doesn't reopen a question the user answered.
+                continue
             options, query = [], None
             after_selection = (field == "departure" and self.pending_selection
                                and self.pending_selection.get("field") == "departure"
@@ -1265,7 +1635,9 @@ class RidePreviewGuard:
                 inputs = [n["value"] for n in self.nodes if visible(n) and editable(n)
                           and n.get("focused") == "true"
                           and (field_role(n) == field or (
-                              field_role(n) is None and resource_id(n) == "way_point_edit_search_address"))]
+                              field_role(n) is None and (resource_id(n) == "way_point_edit_search_address"
+                                  or (resource_id(n) == "poi_select_edit_search_address"
+                                      and editing_field(self.nodes) == "departure"))))]
                 if len(inputs) != 1:
                     continue
                 query = inputs[0]
@@ -1285,7 +1657,7 @@ class RidePreviewGuard:
                 options = visible_place_options(self.nodes, expected=expected)
                 if not options:
                     continue  # Loading/empty UI needs inspection, not an invented question.
-            elif not self._parent_anchor(field, current):
+            elif not (self._parent_anchor(field, current) or self.place_matches(field, current)):
                 continue
             context = {"field": field, "requested_place": self.requirement[field],
                        "user_detail": self.requirement.get("place_hints", {}).get(field),
@@ -1337,8 +1709,18 @@ class RidePreviewGuard:
             except Exception as exc:
                 self.write_result("unverified", f"地点判断未完成：{type(exc).__name__}")
                 raise RuntimeError("地点判断未完成，不能默认跳过") from exc
-            self.place_assessments[field] = {"key": key, "decision": decision, "context": context,
-                                             "source": "model", "evidence": dict(self.last_evidence)}
+            record = {"key": key, "decision": decision, "context": context,
+                      "source": "model", "evidence": dict(self.last_evidence)}
+            if (decision["mode"] == "describe" and query and not hint
+                    and not self.requirement.get("place_details", {}).get(field)):
+                ids = verified_child_ids(self.nodes, context["requested_place"], options)
+                if len(ids) >= 2:
+                    record["original_decision"] = decision
+                    record["source"] = "verified_children"
+                    decision = dict(decision, mode="choose", option_ids=ids,
+                                    question="请选择本次接送位置。")
+                    record["decision"] = validate_decision(decision, context)
+            self.place_assessments[field] = record
             if not decision["need_clarification"]:
                 continue
             if self.place_rounds.get(field, 0) >= 2:
@@ -1407,9 +1789,18 @@ class RidePreviewGuard:
         """A visible price can be discussed before every route field is exposed."""
         if self.page_type != "quote":
             return None
-        fields = fields_from_nodes(self.nodes)
-        # Missing text is different from an explicitly conflicting route.
-        if any(fields[f] and not self.place_matches(f, fields[f]) for f in ("departure", "destination")):
+        ambiguous = set()
+        fields = fields_from_nodes(self.nodes, ambiguous=ambiguous)
+        if ambiguous:
+            return None
+        for field in ("departure", "destination"):
+            value = fields[field]
+            if self.place_matches(field, value) or self._has_progress(field, value):
+                continue
+            if field == "departure" and not value and (
+                    self._keep_app_pickup() or self._confirmed_app_pickup_matches(
+                        (self.device_pickup or {}).get("value"))):
+                continue
             return None
         expected = time_key(self.requirement["departure_time"], self.created_at)
         if fields["departure_time"]:
@@ -1475,7 +1866,8 @@ class RidePreviewGuard:
             return [], None
         route_key = hashlib.sha256(json.dumps([self.task["session_id"], fields,
             {f: self.requirement[f] for f in ("departure", "destination", "departure_time")},
-            self.requirement.get("vehicle"), self.requirement.get("place_hints", {})],
+            self.requirement.get("vehicle"), self.requirement.get("place_hints", {}),
+            self.requirement.get("place_details", {}), self.selection_progress],
             sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         if self.quote_scan["route_key"] not in {None, route_key}:
             self.quote_acceptance = None
@@ -1562,6 +1954,9 @@ class RidePreviewGuard:
         if "place_details" in checks:
             route_verified = route_verified and checks["place_details"] is True
         if not route_verified:
+            for field, label in (("departure", "上车点"), ("destination", "下车点")):
+                if not checks[field] and self._has_progress(field, fields[field]):
+                    text += f"已按您的选择点击{label}，报价页未完整显示该地点。"
             text += "这份价格对应当前手机页面，完整行程细节尚未全部核实。"
         if "当前可见" in self.quote_scan.get("reason", ""):
             text += "本次仅比较当前页面可读的服务报价。"
@@ -1634,23 +2029,140 @@ class RidePreviewGuard:
         if self.page_type not in {"home", "form", "quote"}:
             return ""
         observed, pending, missing_departure = fields_from_nodes(self.nodes), [], False
+        retained = []
         for field, label in (("departure", "起点"), ("destination", "终点")):
             if field == "departure" and self._keep_app_pickup():
                 continue
             current = observed[field]
             if current and self.place_matches(field, current):
                 continue
-            if current and self._parent_anchor(field, current):
+            if self._has_progress(field, current):
+                retained.append(f"{label}已点击匹配候选并推进，页面信息不全，不要重复填写。")
+                continue
+            partial = self._compatible_label(field, current)
+            if partial and self.page_type == "quote":
+                pending.append(f"报价页未完整显示{label}且缺少本次选点记录，请先展开行程详情核实{label}")
+            elif current and not partial and (self.requirement.get("place_hints", {}).get(field, {}).get("detail")
+                                             or self.requirement.get("place_details", {}).get(field)):
+                pending.append(f"{label}显示“{current[:180]}”，与用户指定位置不符，请仅修正{label}")
+            elif current and self._parent_anchor(field, current):
                 pending.append(f"{label}已显示相关名称，具体地址和位置仍待核实，不要仅因地址未展开重复填写")
             else:
                 missing_departure = missing_departure or field == "departure"
                 pending.append(f"{label}尚未落实为“{self.requirement[field]['name']}”，"
                                f"当前页面：{(current or '未读到已选地点')[:180]}")
         if not pending:
-            return ""
+            return "".join(retained)
         next_step = ("优先处理尚未落实的起点；若 App 要求先填目的地，可先填写再返回处理起点，不得遗漏"
                      if missing_departure else "继续处理未完成的地点，不要重复填写已匹配的字段")
-        return "当前填写进度：" + "；".join(pending) + "。" + next_step
+        return "".join(retained) + "当前填写进度：" + "；".join(pending) + "。" + next_step
+
+    def experience_context(self):
+        """Read the current observation and optional window insets without advancing the trip."""
+        if (not self.prepared or self.last_app != "滴滴出行"
+                or self.page_type not in {"home", "selection", "form"}):
+            return None
+        selected = fields_from_nodes(self.nodes) if self.page_type != "selection" else {}
+        places = {}
+        for field in ("departure", "destination"):
+            place, detail, hint = self._selection_target(field)
+            hint = hint or {}
+            specific = (hint.get("option") or detail or {}).get("name") or hint.get("detail")
+            places[field] = {
+                "name": place["name"], "address": place.get("address"),
+                "detail": None if hint.get("use_app_position") else specific,
+                "displayed": selected.get(field),
+                "progress": self._has_progress(field, selected.get(field)),
+            }
+            raw = place.get("raw_text")
+            if raw and raw != place["name"] and not specific and not hint.get("use_app_position"):
+                places[field]["raw_text"] = raw[:80]
+        screen = getattr(self, "last_screenshot", None)
+        width, height = getattr(screen, "width", 0), getattr(screen, "height", 0)
+        editors = [n for n in self.nodes if visible(n) and editable(n)]
+        keyboard = None
+        if (self.page_type == "selection" and width and height
+                and any(n.get("focused") == "true" for n in editors)
+                and getattr(self, "_keyboard_reader", None)):
+            keyboard = self._keyboard_reader(self.device_id, width, height)
+        info = {"keyboard_visible": None if keyboard is None else bool(keyboard),
+                "has_occluded_candidates": False, "candidates_truncated": False}
+
+        def visibility(node):
+            status = _advice_visibility(node, width, height, keyboard)
+            if status in ("partial", "occluded"):
+                info["has_occluded_candidates"] = True
+            return status
+
+        inputs, candidates = [], []
+        for n in editors[:3]:
+            state = _advice_visibility(n, width, height, keyboard)
+            if state != "occluded":
+                inputs.append({"id": f"I{len(inputs)+1}", "visibility": state,
+                               "field": field_role(n) or NATIVE_SEARCH_FIELDS.get(resource_id(n)),
+                               "text": n["value"][:80], "focused": n.get("focused") == "true"})
+        editing = editing_field(self.nodes)
+        focused = [i for i in inputs if i["focused"]]
+        if len(focused) == 1 and not editing:
+            editing = focused[0]["field"]
+
+        def add(index, title, name, address=None, gates=(), source=None):
+            state = visibility(title)
+            if state == "occluded":
+                return
+            if len(candidates) >= 6:
+                info["candidates_truncated"] = True
+                return
+            item = {"id": f"C{len(candidates)+1}", "name": name[:80],
+                    "source": source or _advice_source(self.nodes, index),
+                    "visibility": state, "address": "", "details": []}
+            if address:
+                address_state = visibility(address)
+                if address_state != "occluded":
+                    item.update(address=address["value"][:80], address_visibility=address_state)
+            for gate in gates:
+                gate_state = visibility(gate["node"])
+                if gate_state == "occluded":
+                    continue
+                if len(item["details"]) == 6:
+                    info["candidates_truncated"] = True
+                    break
+                item["details"].append({"label": gate["label"][:32], "visibility": gate_state})
+            candidates.append(item)
+
+        if self.page_type == "home":
+            for i, n in enumerate(self.nodes):
+                value, rid = n["value"], resource_id(n)
+                if (not visible(n) or not value or editable(n)
+                        or any(word in value for word in BLOCKED_BUTTONS)):
+                    continue
+                if rid.startswith("ch_oneclick_destination"):
+                    add(i, n, value, source="shortcut")
+                elif value.startswith(("去：", "去:", "去「")) or "recommend" in rid:
+                    add(i, n, value, source="recommendation")
+                elif CANDIDATE_ID.search(rid):
+                    add(i, n, value)
+        if self.page_type == "selection":
+            cards = native_poi_cards(self.nodes)
+            for card in cards:
+                add(card["index"], card["title"], card["name"], card["address"], card["gates"])
+            if not cards:
+                # Only use a fallback label when its actual node is unambiguous.
+                labels = {}
+                for i, node in enumerate(self.nodes):
+                    if visible(node) and not editable(node) and node["value"]:
+                        labels.setdefault(node["value"], []).append(i)
+                for option in visible_place_options(self.nodes):
+                    names = labels.get(option["name"], [])
+                    if len(names) != 1:
+                        continue
+                    i = names[0]
+                    addresses = labels.get(option["address"], [])
+                    address = self.nodes[addresses[0]] if len(addresses) == 1 else None
+                    add(i, self.nodes[i], option["name"], address)
+        return {"page": self.page_type, "editing": editing, "page_info": info,
+                "last_field": self.active_field, "keep_pickup": self._keep_app_pickup(),
+                "places": places, "inputs": inputs, "candidates": candidates}
 
     def before_step(self, screenshot, current_app, device_factory=None):
         """Inspect the current page without requiring a fresh trip entry."""
@@ -1682,28 +2194,52 @@ class RidePreviewGuard:
                     + self.selection_feedback
                     + "按当前页面继续处理本次起终点和时间；finish 前会独立核对页面。"
                     "历史记录、搜索候选和推荐项均不是已选行程。点击前核对该条目的完整名称与地址，"
-                    "不符或信息不足时清空输入框，用本次完整名称重新搜索；点击后还须检查实际已选字段。"
+                    "优先核对可见的匹配项，未见目标且搜索词不完整时再用本次全名搜索。已点击并推进后，地址折叠或门名省略时不重填；"
+                    "实际已选地点明确冲突时仅修正该项，滴滴要求换点时先问用户。"
                     + ("核对本次目的地和时间后查看报价；起点沿用 App 当前上车点，无需为核验主动展开或修改起点。"
                        if self._keep_app_pickup() else
-                       "核对需要看到带起终点标签的名称、具体地址和出发时间，必要时展开行程详情。"
-                       "起点为当前位置时，还须展开定位信息，读取具体定位上车点，不能只保留“当前位置”。")
+                       "在报价页集中核对行程。缺少选择记录且看不到地点时，先展开详情。")
                     + "不得把旧行程当成本次结果。")
         return (self._task_reminder() + "当前尚未读取到滴滴可见页面，请先打开滴滴出行。"
                 "进入后按实际页面继续处理本次行程；完成前仍需核实路线、时间和报价。")
 
-    def before_action(self, action, screenshot, current_app, device_factory, *, user_request=False):
+    def before_action(self, action, screenshot, current_app, device_factory, *, user_request=False,
+                      confirmed_entrance_field=None):
         proposed = copy.deepcopy(action)
+        self._action_id = uuid.uuid4().hex
+        previous = self.pending_selection
+        self._candidate_tap = None
         decision = (self._model_user_request(action, screenshot, current_app, device_factory)
-                    if user_request else self._check_action(action, screenshot, current_app, device_factory))
+                    if user_request else self._check_action(action, screenshot, current_app, device_factory,
+                                                           confirmed_entrance_field=confirmed_entrance_field))
+        if decision.status == "allow" and action.get("action") != "Wait":
+            if self.pending_selection and self.pending_selection is not previous and action.get("action") == "Tap":
+                self._candidate_tap = self.pending_selection
+                self._candidate_tap["element"] = list(action["element"])
+                if confirmed_entrance_field:
+                    self._candidate_tap["confirmed_entrance"] = True
+            elif self.pending_selection is not None:
+                # A later Back or unrelated tap cannot validate a stalled tap.
+                self.pending_selection, self.selection_feedback = None, ""
+            if action.get("action") in {"Type", "Type_Name"}:
+                self.selection_progress.pop(self.active_field, None)
+                self._confirmed_entrance_fields.discard(self.active_field)
+                self.quote_acceptance = None
+            elif action.get("action") == "Launch":
+                self.selection_progress.clear()
+                self._confirmed_entrance_fields.clear()
+                self.quote_acceptance = None
         event = {
             "task_id": self.task["task_id"], "at": datetime.now(CN_TZ).isoformat(),
-            "proposed_action": proposed, "decision": decision.status,
+            "action_id": self._action_id, "proposed_action": proposed, "decision": decision.status,
             "message": decision.message, "evidence": self.last_evidence,
             "page_type": self.page_type, "editing_field": self.active_field,
             "pending_selection": self.pending_selection,
         }
         if user_request:
             event["model_user_request"] = True
+        if confirmed_entrance_field:
+            event["source"] = "confirmed_entrance"
         if action != proposed:
             event["effective_action"] = copy.deepcopy(action)
             event["correction_reason"] = ("按当前首页控件重新定位行程输入入口" if self.page_type == "home"
@@ -1741,6 +2277,20 @@ class RidePreviewGuard:
         sources = [i for i, n in enumerate(self.nodes) if visible(n) and contains(n, x, y)
                    and resource_id(n).startswith(("home_search_box_", "ch_home_search_"))
                    and CANDIDATE_ID.search(resource_id(n)) and field_role(n) in {"departure", "destination"}]
+        # Some versions expose a plain destination label inside the search bar.
+        # A label alone must never redirect a tap outside that bar.
+        native_recommendation = bool(sources)
+        if not native_recommendation:
+            expected = normalized(self.requirement["destination"]["name"])
+            labels = [i for i, n in enumerate(self.nodes) if visible(n) and contains(n, x, y)
+                      and not editable(n) and field_role(n) == "destination"
+                      and n["value"].startswith(("去：", "去:", "去「"))]
+            if len(labels) != 1 or not expected:
+                return None
+            label = normalized(self.nodes[labels[0]]["value"][2:].rstrip("」"))
+            if not label or "..." in label or expected in label or label in expected:
+                return None
+            sources = labels
         if len(sources) != 1:
             return None
         source = self.nodes[sources[0]]
@@ -1751,7 +2301,9 @@ class RidePreviewGuard:
                     and resource_id(n).startswith(("home_search_box_", "ch_home_search_"))):
                 break
             root = n["parent"]
-        targets = [] if root is None else [n for n in descendants(self.nodes, root)
+        if root is None:
+            return (field, None) if native_recommendation else None
+        targets = [n for n in descendants(self.nodes, root)
             if field_role(n) == field and resource_id(n).startswith("home_search_box_")
             and resource_id(n).endswith("_address_text") and not CANDIDATE_ID.search(resource_id(n))
             and n.get("enabled", "true") != "false" and bounds_of(n)]
@@ -1772,13 +2324,8 @@ class RidePreviewGuard:
             return field, None
         return field, point
 
-    def _confirmed_place_tap(self, action, screenshot, row):
-        """Correct only a same-card Tap to one explicitly chosen native child."""
-        field = self.active_field
-        if (not self.interactive or action.get("action") != "Tap" or self.page_type != "selection"
-                or field not in {"departure", "destination"}
-                or (self.pending_selection and self.pending_selection["field"] == field)):
-            return None
+    def _confirmed_native_gate(self, field, screenshot, *, original_row=None):
+        """Resolve an exact saved option within a uniquely matched native card and gate."""
         hint = self.requirement.get("place_hints", {}).get(field, {})
         option = hint.get("option")
         if not option or hint.get("use_app_position") or not option.get("address"):
@@ -1786,7 +2333,7 @@ class RidePreviewGuard:
         parent = self.requirement[field]
         if field == "departure" and parent.get("location_type") == "device":
             parent = {"name": self.device_pickup["value"]} if self.device_pickup else parent
-        if not row or not candidate_matches(parent, row):
+        if original_row is not None and not candidate_matches(parent, original_row):
             return None
         key = (normalized(option["name"]), normalized(option["address"]))
         targets = []
@@ -1801,25 +2348,112 @@ class RidePreviewGuard:
         if len(targets) != 1:  # Count actual controls, not deduplicated names/IDs.
             return None
         card, gate = targets[0]
-        x, y = (action["element"][0] * screenshot.width / 1000,
-                action["element"][1] * screenshot.height / 1000)
-        if not contains(card["node"], x, y) or contains(gate["node"], x, y):
-            return None
         bounds = bounds_of(gate["node"])
         if not bounds:
             return None
         point = [round((bounds[0]+bounds[2]) * 500 / screenshot.width),
                  round((bounds[1]+bounds[3]) * 500 / screenshot.height)]
-        tx, ty = point[0] * screenshot.width / 1000, point[1] * screenshot.height / 1000
+        tx, ty = int(point[0] / 1000 * screenshot.width), int(point[1] / 1000 * screenshot.height)
         if (not 0 <= tx < screenshot.width or not 0 <= ty < screenshot.height
                 or not contains(card["node"], tx, ty) or not contains(gate["node"], tx, ty)):
             return None
         actual = candidate_at(self.nodes, tx, ty, self.page_type)
         if not actual or not candidate_matches(option, actual):
             return None
+        return card, gate, point
+
+    def _confirmed_entrance_point(self, field, screenshot):
+        if (self.page_type != "selection" or self.active_field != field
+                or pickup_confirmation_page(self.nodes)
+                or (self.pending_selection and self.pending_selection["field"] == field)):
+            return None
+        editors = [n for n in self.nodes if visible(n) and editable(n) and n.get("focused") == "true"]
+        if len(editors) != 1:
+            return None
+        editor = editors[0]
+        if (field_role(editor) or NATIVE_SEARCH_FIELDS.get(resource_id(editor))) != field:
+            return None
+        query = normalized(editor["value"])
+        if query in {"", "搜索", "搜索地点", "请输入起点", "请输入终点", *SEARCH_HEADINGS,
+                     *(normalized(text) for text in PLACEHOLDERS)}:
+            return None
+        target = self._confirmed_native_gate(field, screenshot)
+        if not target:
+            return None
+        card, gate, point = target
+        if any(node.get("enabled") == "false" for node in (editor, card["node"], gate["node"])):
+            return None
         return point
 
-    def _check_action(self, action, screenshot, current_app, device_factory):
+    def take_confirmed_entrance(self, screenshot):
+        """Propose at most one direct click per validated user choice."""
+        field, self._resumed_entrance_field = self._resumed_entrance_field, None
+        point = self._confirmed_entrance_point(field, screenshot) if field else None
+        if point:
+            return field, {"_metadata": "do", "action": "Tap", "element": point}
+        return None
+
+    def _confirmed_place_tap(self, action, screenshot, row):
+        """Correct only a same-card Tap to one explicitly chosen native child."""
+        field = self.active_field
+        if (not self.interactive or action.get("action") != "Tap" or self.page_type != "selection"
+                or field not in {"departure", "destination"} or not row
+                or (self.pending_selection and self.pending_selection["field"] == field)):
+            return None
+        target = self._confirmed_native_gate(field, screenshot, original_row=row)
+        if not target:
+            return None
+        card, gate, point = target
+        x, y = (action["element"][0] * screenshot.width / 1000,
+                action["element"][1] * screenshot.height / 1000)
+        if contains(card["node"], x, y) and not contains(gate["node"], x, y):
+            return point
+        return None
+
+    def _rejected_candidate(self, row):
+        """Describe a blocked tap, never infer a wrong POI from a missing hit."""
+        field = self.active_field
+        label = "起点" if field == "departure" else "终点"
+        query = next((n["value"] for n in self.nodes
+                      if visible(n) and editable(n) and n.get("focused") == "true"), "")
+        observed = "、".join(n["value"] for n in row if n["value"])[:300]
+        if not observed:
+            feedback = {"type": "target_not_hit", "field": field, "executed": False}
+            search = f"；当前搜索内容：{query[:300]}" if query else ""
+            return self.retry(f"刚才的点击未执行。落点未读到可靠候选{search}。"
+                              f"保留当前搜索内容，重新核对{label}候选的名称和地址所在区域。"
+                              + self._task_reminder(), feedback=feedback)
+
+        # A gate label can be appended to the parent title by native_poi_row.
+        # Attribute the rejection only to the actual card, never a nearby row.
+        names = [n["value"] for n in row if re.search(r"(?:^|_)(?:name|title)$", resource_id(n))]
+        addresses = [n["value"] for n in row if re.search(r"(?:^|_)(?:address|addr|subtitle)$", resource_id(n))]
+        if len(names) == 1 and resource_id(row[0]) == "content_title":
+            names = [card["name"] for card in native_poi_cards(self.nodes)
+                     if card["index"] == row[0].get("parent")]
+        place, detail, hint = self._selection_target(field)
+        feedback = None
+        recovery = f"保留已填内容，核对本次{label}的完整名称、地址和指定位置。"
+        if field == "departure" and self._uses_device_pickup():
+            recovery = self._device_pickup_guidance()
+        elif (self.page_type == "selection" and not detail and not hint
+              and len(names) == len(addresses) == 1 and names[0] and addresses[0]
+              and not re.search(r"…|\.\.\.", names[0] + addresses[0])):
+            name = normalized(re.sub(r"确认[上下]车点$", "", names[0]))
+            target = normalized(place["name"])
+            address, expected = normalized(addresses[0]), normalized(place.get("address"))
+            if ((name not in target and target not in name)
+                    or (address not in expected and expected not in address)):
+                feedback = {"type": "candidate_mismatch", "field": field, "executed": False,
+                            "candidate": {"name": names[0], "address": addresses[0]},
+                            "query": query, "target": place["name"]}
+                recovery = "不要重复选择该项，先核对其余可见候选。"
+                if target not in normalized(query):
+                    recovery += f"仅当未见目标且输入不完整时，才清空当前{label}搜索框并用本次{label}全名搜索。"
+        return self.retry(f"刚才的点击未执行。该候选的名称或地址未匹配本次{label}。"
+                          f"当前候选：{observed}。" + self._task_reminder() + recovery, feedback=feedback)
+
+    def _check_action(self, action, screenshot, current_app, device_factory, *, confirmed_entrance_field=None):
         if action["_metadata"] == "finish":
             self.finish_attempts += 1
             try:
@@ -1849,13 +2483,32 @@ class RidePreviewGuard:
             except Exception as exc:
                 self.write_result("unverified", f"点击前无法核实当前页面：{exc}")
                 return GuardDecision("unverified", self.report["message"])
-            x = action["element"][0] * screenshot.width / 1000
-            y = action["element"][1] * screenshot.height / 1000
+            if confirmed_entrance_field and self._confirmed_entrance_point(
+                    confirmed_entrance_field, self.last_screenshot) != action["element"]:
+                return GuardDecision("retry", "入口控件已变化，刚才未点击，请根据当前页面继续核对已确认入口。")
+            # Check the same physical pixel the action handler will tap.
+            x = int(action["element"][0] / 1000 * screenshot.width)
+            y = int(action["element"][1] / 1000 * screenshot.height)
             hit_nodes = [n for n in self.nodes if visible(n) and contains(n, x, y)]
             hit = [n["value"] for n in hit_nodes]
             if any(word in text for word in BLOCKED_BUTTONS for text in hit):
                 self.write_result("unverified", "已阻止下单或支付按钮，报价预览停止")
                 return GuardDecision("unverified", self.report["message"])
+            if self.page_type == "home" and inside_order_card(
+                    self.nodes, x, y, screenshot.width, screenshot.height):
+                return self.retry("刚才的点击未执行。该区域包含叫车或支付按钮，请使用正常的行程输入框。")
+            change = suggested_stop(self.nodes)
+            if change:
+                if change == self._declined_stop:
+                    return self.retry("用户已另选位置，请使用返回操作修改对应地点")
+                pause = self._stop_change_pause(*change)
+                if pause:
+                    return pause
+                if name != "Tap" or not any(resource_id(n) == "confirm_guide_destination" for n in hit_nodes):
+                    return self.retry("用户已接受当前替代位置，请仅确认该位置，不要另选地点")
+                field, chosen = change
+                self.pending_selection = {"field": field, "candidate_text": [chosen]}
+                return GuardDecision("allow", "")
             entry = self._home_input_tap(action, screenshot)
             if entry is not None:
                 field, point = entry
@@ -1866,12 +2519,14 @@ class RidePreviewGuard:
                     return self.retry(f"刚才点到首页的{label}推荐项，点击未执行；"
                                       f"请打开同栏的{label}输入入口，不要重复点击推荐地点")
                 action["element"] = point
-                x, y = point[0]*screenshot.width/1000, point[1]*screenshot.height/1000
+                x, y = int(point[0] / 1000 * screenshot.width), int(point[1] / 1000 * screenshot.height)
                 hit_nodes = [n for n in self.nodes if visible(n) and contains(n, x, y)]
                 hit = [n["value"] for n in hit_nodes]
                 if any(word in text for word in BLOCKED_BUTTONS for text in hit):
                     self.write_result("unverified", "已阻止下单或支付按钮，报价预览停止")
                     return GuardDecision("unverified", self.report["message"])
+                if inside_order_card(self.nodes, x, y, screenshot.width, screenshot.height):
+                    return self.retry("输入区域与叫车卡片重叠，刚才的点击未执行，请重新检查页面。")
                 self.active_field = field
             if pickup_confirmation_page(self.nodes) and any(
                     resource_id(n) == "confirm_guide_destination" for n in hit_nodes):
@@ -1891,7 +2546,8 @@ class RidePreviewGuard:
                 row = candidate_at(self.nodes, x, y, self.page_type)
                 if row is not None:
                     if not self.active_field:
-                        return self.retry("尚未确定正在选择起点还是终点，请先点击明确的行程输入框")
+                        return self.retry("尚未确定正在选择起点还是终点，请先点击明确的行程输入框",
+                                          feedback={"type": "field_uncertain", "executed": False})
                     if self.active_field == "departure" and self._keep_app_pickup():
                         return self.retry(self._device_pickup_guidance())
                     detail = self.requirement.get("place_details", {}).get(self.active_field)
@@ -1899,10 +2555,11 @@ class RidePreviewGuard:
                         pause = self._place_pause() if self.assess_places else self._entrance_pause()
                         if pause:
                             return pause
-                    corrected = self._confirmed_place_tap(action, screenshot, row)
+                    corrected = None if confirmed_entrance_field else self._confirmed_place_tap(action, screenshot, row)
                     if corrected is not None:
                         action["element"] = corrected
-                        x, y = corrected[0] * screenshot.width / 1000, corrected[1] * screenshot.height / 1000
+                        x = int(corrected[0] / 1000 * screenshot.width)
+                        y = int(corrected[1] / 1000 * screenshot.height)
                         if any(word in n["value"] for n in self.nodes if visible(n) and contains(n, x, y)
                                for word in BLOCKED_BUTTONS):
                             self.write_result("unverified", "已阻止下单或支付按钮，报价预览停止")
@@ -1934,17 +2591,7 @@ class RidePreviewGuard:
                             matches = bool(row) and (expected.get("location_type") == "device"
                                                      or self._parent_anchor("departure", value))
                     if not row or not matches:
-                        label = "起点" if self.active_field == "departure" else "终点"
-                        observed = "、".join(n["value"] for n in row if n["value"])[:300]
-                        if not observed:
-                            query = next((n["value"] for n in self.nodes
-                                          if visible(n) and editable(n) and n.get("focused") == "true"), "")
-                            observed = "未读到可靠候选" + (f"；当前搜索内容：{query[:300]}" if query else "")
-                        recovery = (self._device_pickup_guidance() if self.active_field == "departure" and self._uses_device_pickup()
-                            else f"请清空当前{label}搜索框，重新搜索本次{label}的完整地点，不要继续点击不匹配的候选")
-                        return self.retry(f"刚才的点击未执行。该候选的名称或地址未匹配本次{label}。"
-                            f"当前候选：{observed}。" + self._task_reminder()
-                            + recovery)
+                        return self._rejected_candidate(row)
                     self.pending_selection = {"field": self.active_field,
                                               "candidate_text": [n["value"] for n in row]}
                     self.selection_feedback = (
@@ -1959,6 +2606,8 @@ class RidePreviewGuard:
                         self.active_field = roles.pop()
                     elif any(any(normalized(p) in normalized(t) for p in PLACEHOLDERS) for t in hit):
                         self.active_field = "destination"
+        if confirmed_entrance_field:
+            self.selection_feedback = "已发起选门操作，需读取实际已选位置；如仍在搜索页，请检查原因。"
         if self.searching_cheaper and name in {"Tap", "Swipe", "Back"}:
             self.search_actions += 1
         self._record_quote_scan_action(action, screenshot)
@@ -1975,13 +2624,14 @@ class RidePreviewGuard:
         self.write_result("needs_user_input", text, question=question, **details)
         return GuardDecision("needs_user_input", text)
 
-    def retry(self, message, **details):
+    def retry(self, message, *, feedback=None, **details):
         self.rejections += 1
         if self.finish_attempts >= 3 or self.rejections >= 6:
             self.write_result("unverified", message, **details)
             return GuardDecision("unverified", message)
         self.write_result("unverified", message, **details)
-        return GuardDecision("retry", "页面核验未通过：" + message + "。请根据本次需求修正或展开详情。")
+        return GuardDecision("retry", "页面核验未通过：" + message.rstrip("。") + "。请根据本次需求修正或展开详情。",
+                             feedback=feedback)
 
     def verify_finish(self):
         pause = self._place_pause()

@@ -1,0 +1,16 @@
+<hierarchy>
+  <node package="com.sdu.didi.psnger" class="android.widget.EditText" resource-id="way_point_edit_search_address" text="创新港" focused="true" bounds="[5,0][95,18]" />
+  <node package="com.sdu.didi.psnger" class="androidx.recyclerview.widget.RecyclerView" resource-id="poi_one_address_block_rv">
+    <node package="com.sdu.didi.psnger" resource-id="layout_item" clickable="true" bounds="[3,20][97,58]">
+      <node package="com.sdu.didi.psnger" text="创新港校区" resource-id="content_title" bounds="[8,21][80,26]" />
+      <node package="com.sdu.didi.psnger" text="格非路" resource-id="sug_addr" bounds="[8,27][80,30]" />
+      <node package="com.sdu.didi.psnger" clickable="true" bounds="[8,32][47,39]">
+        <node package="com.sdu.didi.psnger" text="南门" resource-id="sub_item_content" bounds="[10,33][44,36]" />
+        <node package="com.sdu.didi.psnger" text="35%选择" resource-id="sub_item_rate" bounds="[10,36][44,38]" />
+      </node>
+      <node package="com.sdu.didi.psnger" clickable="true" bounds="[53,32][92,39]">
+        <node package="com.sdu.didi.psnger" text="东南门" resource-id="sub_item_content" bounds="[55,33][89,36]" />
+      </node>
+    </node>
+  </node>
+</hierarchy>

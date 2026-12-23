@@ -105,8 +105,9 @@ class GUIAgentController:
    多个符合要求的报价同时可见时报告其中较低者，不宣称已找到所有选项中的最低价，不自动勾选拼车或付费增值项。
 4. 如用户设有硬性预算，应报告看到的实际预估费用与预算是否符合；不得凭空估计或编造。
 5. 若预估价格不可见或页面要求先下单才能获知价格，应停止并报告“无法安全获取报价”。
-6. 历史记录、推荐路线和搜索结果仅是候选。点击前核对该项名称与地址，点击后核对实际已选起终点。
-   搜索或历史选择层未退出时不得宣告完成；只有本次已选行程与当前报价匹配后才能结束。
+6. 历史记录、推荐路线和搜索结果仅是候选。点击前核对名称与地址。程序提示已点击并推进时，保留该地点，
+   不因后续页面省略地址或入口重复搜索。页面未变化时先观察，明确选错时仅修正对应地点。
+   滴滴要求更换接送点时先征求用户同意。搜索层未退出时不得宣告完成；报价页由程序集中核验行程。
 7. place_details 是用户在本次执行中确认的具体入口或上车点，填写时优先采用对应细节，并核对所属地点。
    raw_text 保留用户原始地点表达；其中已有具体门、楼或地标时必须落实，不能被地图返回的较大范围名称覆盖。
    place_hints 是执行中用户补充的位置要求，不代表手机已经选中。detail 可是门、楼或地标，须在原地点范围内搜索并核实。
@@ -344,13 +345,19 @@ class GUIAgentController:
             sys.executable, self.gui_main,
             "--base-url", os.getenv("GUI_BASE_URL", "https://open.bigmodel.cn/api/paas/v4"),
             "--model", os.getenv("GUI_MODEL", "autoglm-phone"),
-            "--apikey", api_key, "--device-id", self.device_id,
+            "--device-id", self.device_id,
             "--device-type", "adb", "--max-steps", "40",
             "--ride-task-file", str(task_file), "--ride-result-file", str(result_file), prompt,
         ]
         if protocol is not None:
             command[-1:-1] = ["--model-protocol", protocol]
         child_env = os.environ.copy()
+        # The bundled CLI reads this variable. Keep tokens out of process listings.
+        if Path(self.gui_main).resolve() == Path(__file__).resolve().parent / "gui_executor" / "main.py":
+            child_env["PHONE_AGENT_API_KEY"] = api_key
+        else:
+            # External executors may only support the original CLI flag.
+            command[-1:-1] = ["--apikey", api_key]
         child_env["ANDROID_SERIAL"] = self.device_id
         try:
             if interactive is None:

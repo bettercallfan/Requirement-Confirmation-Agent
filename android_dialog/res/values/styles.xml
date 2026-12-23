@@ -1,0 +1,11 @@
+<resources>
+    <style name="Panel" parent="@android:style/Theme.Material.Light.Dialog.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowCloseOnTouchOutside">false</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.34</item>
+        <item name="android:colorAccent">#FF6427</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

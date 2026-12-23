@@ -17,8 +17,9 @@ mode(null或describe/choose/confirm)、option_ids(页面候选id数组)。
 多个候选只有在相关且差异影响本次接送、尚无法唯一确定时才询问；无关或重复项不构成提问理由。
 考虑用户原始表达、已有位置线索和实际页面，不能忽略用户说的具体门或“哪个门都可以”。
 need_clarification=false时question/mode=null、option_ids=[]。
-需要补具体位置时mode=describe、option_ids=[]，开放询问哪个门/楼或附近地标；不能虚构门名。
-页面有至少两个实际相关候选时可mode=choose，只引用其id，问题不要凭空添加新地点。
+上下车共用同一判断。确实需要用户选择且至少有两个与本次地点相关、可用且有区别的具体位置时，优先mode=choose，
+只返回这些位置的id（最多六个）。入口、楼栋、站台等均可。不同地点、无关推荐、重复项不得凑数。
+没有合适的可选项且需要补具体位置时才用mode=describe、option_ids=[]，不能虚构候选。
 页面已经显示具体推荐位置、需要确认是否接受时可mode=confirm，必须有current_place，option_ids=[]。
 选择confirm时只问是否接受当前实际位置；只有校区名称、仍缺具体位置时用describe，不能用一句“对”补全。
 仅供辅助判断；页面是否匹配原行程由程序独立核验。"""

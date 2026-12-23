@@ -71,8 +71,11 @@ def tap(
 
     adb_prefix = _get_adb_prefix(device_id)
 
+    # A non-zero exit must reach ActionHandler as a failed action. Never
+    # automatically repeat a timed-out tap: the phone may have received it.
     subprocess.run(
-        adb_prefix + ["shell", "input", "tap", str(x), str(y)], capture_output=True
+        adb_prefix + ["shell", "input", "tap", str(x), str(y)],
+        capture_output=True, check=True, timeout=10,
     )
     time.sleep(delay)
 

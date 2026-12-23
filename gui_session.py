@@ -1,9 +1,8 @@
-"""Text dialogue around evidence-backed GUI pauses; no phone actions live here."""
+"""Handle evidence-backed GUI pauses through the terminal or phone dialog."""
 import hashlib
 import json
 import re
 import signal
-import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -182,10 +181,11 @@ def interpret_gui_reply(question: GUIQuestion, raw: str, llm=None) -> GUIAnswer:
 
 class GUISession:
     def __init__(self, controller, state, agent, read_input=None, output=print,
-                 max_segments=8, user_timeout=600):
+                 max_segments=8, user_timeout=600, confirm_ui="terminal"):
         self.controller, self.state, self.agent = controller, state, agent
         self.read_input, self.output = read_input, output
         self.max_segments, self.user_timeout = max_segments, user_timeout
+        self.confirm_ui = confirm_ui
 
     def _read(self, deadline):
         if time.monotonic() >= deadline:
@@ -213,6 +213,22 @@ class GUISession:
         return line.strip()
 
     def _ask(self, question, folder):
+        if self.confirm_ui == "phone" and question.kind in {"place_detail", "quote", "entrance"}:
+            from phone_dialog import DialogUnavailable, PhoneDialog
+            dialog = PhoneDialog(self.controller.device_id, self.user_timeout)
+            self.output("Agent：请在手机上的打车助手中确认。")
+            try:
+                answer = dialog.ask(question, self.state.dump())
+            except DialogUnavailable as exc:
+                self.output(f"Agent：{exc}，本次问题转到终端。")
+            else:
+                with (folder / "dialogue.jsonl").open("a", encoding="utf-8") as log:
+                    log.write(json.dumps({"question_id": question.id, "source": "phone",
+                                          "answer": answer.model_dump()}, ensure_ascii=False) + "\n")
+                return answer
+        return self._ask_terminal(question, folder)
+
+    def _ask_terminal(self, question, folder):
         self.output("\nAgent：" + question.text)
         for index, option in enumerate(question.options, 1):
             address = f"（{option.address}）" if option.address else ""
@@ -234,6 +250,11 @@ class GUISession:
                 self.output(self.state.dump())
                 continue
             answer = self.agent.interpret_gui_reply(question, raw)
+            if (question.kind == "place_detail" and question.current_place
+                    and question.current_place.id == "suggested_stop" and answer.action == "use_app_position"):
+                # Bind consent to this one replacement. A later suggestion must be asked again.
+                answer = GUIAnswer(action="confirm_place" if question.mode == "confirm" else "clarify",
+                                   evidence=raw)
             with (folder / "dialogue.jsonl").open("a", encoding="utf-8") as log:
                 log.write(json.dumps({"question_id": question.id, "user_text": raw,
                                       "answer": answer.model_dump()}, ensure_ascii=False) + "\n")

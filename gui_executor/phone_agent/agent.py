@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from phone_agent.actions import ActionHandler
-from phone_agent.actions.handler import parse_action
+from phone_agent.actions.handler import ActionResult, parse_action
 from phone_agent.config import get_messages, get_system_prompt
 from phone_agent.device_factory import get_device_factory
+from phone_agent.experience_agent import ExperienceAgent
 from phone_agent.model import ModelClient, ModelConfig
-from phone_agent.model.client import MessageBuilder
+from phone_agent.model.client import MessageBuilder, ModelResponse
 
 
 @dataclass
@@ -86,6 +87,11 @@ class PhoneAgent:
         result_file = getattr(task_guard, "result_file", None)
         log_dir = Path(result_file).parent / "model_responses" if isinstance(result_file, (str, Path)) else None
         self.model_client = ModelClient(self.model_config, response_log_dir=log_dir)
+        self.experience = None
+        if callable(getattr(task_guard, "experience_context", None)):
+            self.experience = ExperienceAgent(
+                self.model_config, self.model_client.client, log_dir.parent if log_dir else None
+            )
         self.action_handler = ActionHandler(
             device_id=self.agent_config.device_id,
             confirmation_callback=confirmation_callback,
@@ -93,6 +99,7 @@ class PhoneAgent:
         )
 
         self._context: list[dict[str, Any]] = []
+        self._pending_feedback = None
         self._step_count = 0
         self._history_turns: dict[int, tuple[str, str]] = {}
         self.last_history_stats = {}
@@ -107,10 +114,7 @@ class PhoneAgent:
         Returns:
             Final message from the agent.
         """
-        self._context = []
-        self._step_count = 0
-        self._history_turns.clear()
-        self.last_history_stats = {}
+        self.reset()
 
         # First step with user prompt
         if self.agent_config.max_steps < 1:
@@ -155,9 +159,27 @@ class PhoneAgent:
     def reset(self) -> None:
         """Reset the agent state for a new task."""
         self._context = []
+        self._pending_feedback = None
         self._step_count = 0
         self._history_turns.clear()
         self.last_history_stats = {}
+        if self.experience is not None:
+            self.experience.reset()
+
+    def _request_messages(self, screenshot, feedback=None):
+        """Attach advice to the current observation only, including on format retries."""
+        if self.experience is None:
+            return self._context
+        hint = self.experience.advise(self.task_guard, screenshot, self._step_count, feedback=feedback)
+        if not hint:
+            return self._context
+        last = self._context[-1]
+        content = [
+            {**part, "text": part["text"] + "\n\n仅供本步参考的经验提醒：" + hint}
+            if part["type"] == "text" else part
+            for part in last["content"]
+        ]
+        return [*self._context[:-1], {**last, "content": content}]
 
     def _append_assistant_response(self, response):
         message = MessageBuilder.create_assistant_message(
@@ -233,6 +255,8 @@ class PhoneAgent:
     ) -> StepResult:
         """Execute a single step of the agent loop."""
         self._step_count += 1
+        # Consume once even when this step pauses, fails or takes a direct entrance.
+        feedback, self._pending_feedback = self._pending_feedback, None
 
         # Capture current screen state
         try:
@@ -282,34 +306,45 @@ class PhoneAgent:
                 )
             )
 
-        # Get model response
-        self._compact_gui_context()
-        try:
-            msgs = get_messages(self.agent_config.lang)
-            print("\n" + "=" * 50)
-            print(f"💭 {msgs['thinking']}:")
-            print("-" * 50)
-            response = self.model_client.request(self._context)
-            self._print_response_log()
-        except Exception as e:
-            self._print_response_log()
-            if self.agent_config.verbose:
-                traceback.print_exc()
-            return StepResult(
-                success=False,
-                finished=True,
-                action=None,
-                thinking="",
-                message=f"Model error: {e}",
+        msgs = get_messages(self.agent_config.lang)
+        locate_entrance = getattr(self.task_guard, "take_confirmed_entrance", None)
+        entrance = locate_entrance(screenshot) if callable(locate_entrance) else None
+        entrance_field = None
+        if entrance:
+            entrance_field, action = entrance
+            response = ModelResponse(
+                thinking="程序已定位用户确认的入口，点击前重新核对控件。",
+                action=f'do(action="Tap", element={action["element"]})',
+                raw_content="",
             )
+        else:
+            # Get model response
+            self._compact_gui_context()
+            try:
+                print("\n" + "=" * 50)
+                print(f"💭 {msgs['thinking']}:")
+                print("-" * 50)
+                response = self.model_client.request(self._request_messages(screenshot, feedback))
+                self._print_response_log()
+            except Exception as e:
+                self._print_response_log()
+                if self.agent_config.verbose:
+                    traceback.print_exc()
+                return StepResult(
+                    success=False,
+                    finished=True,
+                    action=None,
+                    thinking="",
+                    message=f"Model error: {e}",
+                )
 
-        # Parse action from response
-        try:
-            action = parse_action(response.action)
-        except ValueError as e:
-            if self.agent_config.verbose:
-                traceback.print_exc()
-            return StepResult(False, True, None, response.thinking, f"Invalid model action: {e}")
+            # Parse action from response
+            try:
+                action = parse_action(response.action)
+            except ValueError as e:
+                if self.agent_config.verbose:
+                    traceback.print_exc()
+                return StepResult(False, True, None, response.thinking, f"Invalid model action: {e}")
 
         completion_message = action.get("message", "").strip().rstrip("。.!！").lower()
         generic_completion = completion_message in {
@@ -322,25 +357,32 @@ class PhoneAgent:
                 "Model returned a generic finish before any phone action; task completion is unverified",
             )
 
+        proposed_point = action.get("element")
         if self.task_guard is not None:
             try:
                 interaction = (self.model_config.resolved_protocol == "ui-venus"
                                and action.get("action") == "Take_over")
-                decision = self.task_guard.before_action(
-                    action, screenshot, current_app, device_factory,
-                    **({"user_request": True} if interaction else {}),
-                )
+                options = {"user_request": True} if interaction else {}
+                if entrance_field:
+                    options["confirmed_entrance_field"] = entrance_field
+                decision = self.task_guard.before_action(action, screenshot, current_app, device_factory, **options)
             except Exception as e:
                 return StepResult(False, True, action, response.thinking, f"页面核验失败：{e}")
             if decision.status in {"verified", "price_confirmed"}:
                 action = {"_metadata": "finish", "message": decision.message}
             elif decision.status != "allow":
                 self._context[-1] = MessageBuilder.remove_images_from_message(self._context[-1])
-                self._append_assistant_response(response)
+                if not entrance_field:
+                    self._append_assistant_response(response)
                 if self.agent_config.verbose:
                     print(f"🛡 页面检查（{decision.status}）：{decision.message}", flush=True)
                 if decision.status == "retry":
                     self._context.append(MessageBuilder.create_user_message(decision.message))
+                    reason = getattr(decision, "feedback", None)
+                    if (not entrance_field and action.get("action") == "Tap"
+                            and action.get("element") == proposed_point and isinstance(reason, dict)
+                            and reason.get("type") == "candidate_mismatch" and reason.get("executed") is False):
+                        self._pending_feedback = reason
                 return StepResult(
                     decision.status in {"retry", "unavailable", "needs_user_input"},
                     decision.status != "retry", action, response.thinking, decision.message,
@@ -349,7 +391,7 @@ class PhoneAgent:
         if self.agent_config.verbose:
             # Print thinking process
             print("-" * 50)
-            print(f"🎯 {msgs['action']}:")
+            print("🎯 程序定位到已确认入口：" if entrance_field else f"🎯 {msgs['action']}:")
             print(json.dumps(action, ensure_ascii=False, indent=2))
             print("=" * 50 + "\n")
 
@@ -362,11 +404,21 @@ class PhoneAgent:
                 action, screenshot.width, screenshot.height
             )
         except Exception as e:
+            result = ActionResult(False, True, f"Action error: {e}")
+        try:
+            after_action = getattr(self.task_guard, "after_action", None)
+            if callable(after_action):
+                after_action(action, result)
+        except Exception as e:
             if self.agent_config.verbose:
                 traceback.print_exc()
             return StepResult(False, True, action, response.thinking, f"Action error: {e}")
 
-        # Add assistant response to context
+        # Record the corrected Tap, not the model's discarded coordinates.
+        if result.success and action.get("action") == "Tap" and action["element"] != proposed_point:
+            response = ModelResponse(thinking="按程序核验后的坐标点击，等待页面结果。",
+                                     action=f'do(action="Tap", element={action["element"]})',
+                                     raw_content="")
         self._append_assistant_response(response)
 
         # Check if finished
